@@ -59,7 +59,10 @@ function selectionFromPage(pageXml: string, objectIds: string[]): string {
   const children = Array.from(outline.getElementsByTagNameNS(ONE, 'OEChildren'))[0]!
   const selected: Element[] = []
   for (const oe of Array.from(children.children)) {
-    if (oe.localName === 'OE' && objectIds.includes(oe.getAttribute('objectID') ?? '')) selected.push(oe.cloneNode(true) as Element)
+    if (oe.localName !== 'OE') continue
+    const matches = (el: Element) => objectIds.includes(el.getAttribute('objectID') ?? '')
+    const containsMatch = Array.from(oe.getElementsByTagNameNS(ONE, 'OE')).some(matches)
+    if (matches(oe) || containsMatch) selected.push(oe.cloneNode(true) as Element)
   }
   assert.ok(selected.length > 0, '测试前提失败：选区没有匹配到任何 OE')
   return (
@@ -87,6 +90,17 @@ function bodyTextLines(xml: string): string[] {
       const t = Array.from(oe.children).find((child) => child.localName === 'T')
       return (t?.textContent ?? '').replace(/<[^>]*>/g, '')
     })
+}
+
+function sourceOeIds(xml: string, predicate: (source: string) => boolean): string[] {
+  return Array.from(parse(xml).documentElement.getElementsByTagNameNS(ONE, 'OE'))
+    .filter((oe) => {
+      const src = Array.from(oe.children)
+        .find((child) => child.localName === 'Meta' && child.getAttribute('name') === 'omk-source')
+        ?.getAttribute('content')
+      return src !== undefined && src !== null && predicate(src)
+    })
+    .map((oe) => oe.getAttribute('objectID') ?? '')
 }
 
 const lines = source.split('\n')
@@ -158,6 +172,71 @@ assert.deepEqual(bodyTextLines(mixedRestore.xml), lines, '混合状态下整页�
 const renderAfterMixed = await runInPlaceConversion({ action: 'renderAll', pageXml: mixedRestore.xml }, parse)
 assert.equal(parseOneNotePage(renderAfterMixed.xml, parse).markdown, source, '混合状态下整页还原后再次转换的 Markdown 不一致')
 console.log('混合状态：部分渲染后整页还原通过')
+
+// 3.5) 只选中已渲染列表（挂在前一段落的 OEChildren 中）还原选区：
+//      源码行应回到段落序列中，不能被嵌套在前一段落 OE 的子节点里而丢失
+const listOnlySource = ['段落前', '', '- 列表一', '- 列表二', '', '段落后'].join('\n')
+const listOnlyRendered = await runInPlaceConversion({ action: 'renderAll', pageXml: plainPageXml(listOnlySource.split('\n')) }, parse)
+const listOnlyReadback = simulateReadback(listOnlyRendered.xml)
+const listItemIds = Array.from(parse(listOnlyReadback).documentElement.getElementsByTagNameNS(ONE, 'OE'))
+  .filter((oe) => {
+    const src = Array.from(oe.children)
+      .find((child) => child.localName === 'Meta' && child.getAttribute('name') === 'omk-source')
+      ?.getAttribute('content')
+    return src === '列表一' || src === '列表二'
+  })
+  .map((oe) => oe.getAttribute('objectID') ?? '')
+assert.equal(listItemIds.length, 2, '测试前提失败：没有找到已渲染的列表项')
+const listOnlySelection = markupSelectionFromPage(listOnlyReadback, listItemIds)
+const listOnlyRestored = await runInPlaceConversion(
+  { action: 'restoreSelection', pageXml: listOnlyReadback, selectionXml: listOnlySelection },
+  parse,
+)
+const listOnlyExport = await runInPlaceConversion({ action: 'exportMarkdown', pageXml: listOnlyRestored.xml }, parse)
+assert.equal(listOnlyExport.markdown, listOnlySource, '只还原列表选区后导出的 Markdown 与原文不一致')
+const listOnlyRerender = await runInPlaceConversion({ action: 'renderAll', pageXml: listOnlyRestored.xml }, parse)
+assert.equal(parseOneNotePage(listOnlyRerender.xml, parse).markdown, listOnlySource, '只还原列表选区后再次整页转换的 Markdown 不一致')
+console.log('列表选区：只还原列表项 往返通过')
+
+// 3.6) 列表挂在不同宿主块（标题/代码/引用/表格/公式）后时，只选中列表项还原选区，
+//      源码行都应回到宿主块之后，导出与再次整页转换都保持 Markdown 一致
+const listHostCases: Array<{ label: string; markdown: string }> = [
+  { label: '标题后列表', markdown: ['# 标题', '', '- 列表一', '- 列表二', '', '后续段落'].join('\n') },
+  { label: '代码块后列表', markdown: ['```python', 'print(1)', '```', '', '- 列表一', '- 列表二', '', '后续段落'].join('\n') },
+  { label: '引用块后列表', markdown: ['> 引用段落', '', '- 列表一', '- 列表二', '', '后续段落'].join('\n') },
+  { label: '表格后列表', markdown: ['| A | B |', '| --- | --- |', '| 1 | 2 |', '', '- 列表一', '- 列表二', '', '后续段落'].join('\n') },
+  { label: '公式后列表', markdown: ['$$ x^2 $$', '', '- 列表一', '- 列表二', '', '后续段落'].join('\n') },
+]
+for (const testCase of listHostCases) {
+  const rendered = await runInPlaceConversion({ action: 'renderAll', pageXml: plainPageXml(testCase.markdown.split('\n')) }, parse)
+  const readback = simulateReadback(rendered.xml)
+  const itemIds = sourceOeIds(readback, (source) => source === '列表一' || source === '列表二')
+  assert.equal(itemIds.length, 2, `${testCase.label}: 测试前提失败，没有找到列表项`)
+  const selection = markupSelectionFromPage(readback, itemIds)
+  const restored = await runInPlaceConversion({ action: 'restoreSelection', pageXml: readback, selectionXml: selection }, parse)
+  const exported = await runInPlaceConversion({ action: 'exportMarkdown', pageXml: restored.xml }, parse)
+  assert.equal(exported.markdown, testCase.markdown, `${testCase.label}: 只还原列表选区后导出的 Markdown 不一致`)
+  const rerendered = await runInPlaceConversion({ action: 'renderAll', pageXml: restored.xml }, parse)
+  assert.equal(
+    parseOneNotePage(rerendered.xml, parse).markdown,
+    testCase.markdown,
+    `${testCase.label}: 只还原列表选区后再次整页转换的 Markdown 不一致`,
+  )
+}
+console.log('列表选区：不同宿主块后的列表还原通过')
+
+// 3.7) 只选中列表中的部分项时不能悄悄改动顺序；应提示需要完整选中整个列表块
+const partialListSource = ['段落前', '', '- 列表一', '- 列表二', '- 列表三', '', '段落后'].join('\n')
+const partialListRendered = await runInPlaceConversion({ action: 'renderAll', pageXml: plainPageXml(partialListSource.split('\n')) }, parse)
+const partialListReadback = simulateReadback(partialListRendered.xml)
+const middleItemIds = sourceOeIds(partialListReadback, (source) => source === '列表二')
+assert.equal(middleItemIds.length, 1, '测试前提失败：没有找到中间列表项')
+const partialListSelection = markupSelectionFromPage(partialListReadback, middleItemIds)
+await assert.rejects(
+  () => runInPlaceConversion({ action: 'restoreSelection', pageXml: partialListReadback, selectionXml: partialListSelection }, parse),
+  /完整选中/,
+)
+console.log('列表选区：部分选中列表项时给出完整选中提示')
 
 // 4) 空选区 / 已是源码时还原应给出中文错误
 await assert.rejects(

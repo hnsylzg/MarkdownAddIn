@@ -1,4 +1,4 @@
-import type { ListItem, MdNode, MermaidImage } from './types'
+import type { Inline, ListItem, MdNode, MermaidImage } from './types'
 import { ONE_NAMESPACE } from './types'
 import { sourcesFromNodes, structureAnchor, type StructureRole } from './objectSync'
 
@@ -191,8 +191,23 @@ function objectAttrs(ids: ObjectIds, omkSource?: string, anchor?: { role: Struct
   return id ? ` objectID="${id}"` : ''
 }
 
-function simpleObject(ids: ObjectIds, quickStyle: number, attributes: string, inner: string, omkSource?: string): string {
-  return `<one:OE${objectAttrs(ids, omkSource)} alignment="left" spaceBefore="5.5" spaceAfter="5.5" spaceBetween="16.0" quickStyleIndex="${quickStyle}"${attributes}>${inner}</one:OE>`
+function oeChildrenXml(children?: () => string): string {
+  if (!children) return ''
+  const content = children()
+  return content ? `<one:OEChildren>${content}</one:OEChildren>` : ''
+}
+
+function simpleObject(
+  ids: ObjectIds,
+  quickStyle: number,
+  attributes: string,
+  inner: string,
+  omkSource?: string,
+  children?: () => string,
+): string {
+  // 先分配宿主 OE 的 objectID，再延迟生成子节点，保持与文档顺序一致
+  const own = objectAttrs(ids, omkSource)
+  return `<one:OE${own} alignment="left" spaceBefore="5.5" spaceAfter="5.5" spaceBetween="16.0" quickStyleIndex="${quickStyle}"${attributes}>${inner}${oeChildrenXml(children)}</one:OE>`
 }
 
 function textContent(source: string, html: string): string {
@@ -243,7 +258,12 @@ const HEADING_SPACING: Record<number, { before: string; between: string }> = {
   6: { before: '8.800000190734863', between: '11.0' },
 }
 
-function headingXml(opts: BuildOptions, ids: ObjectIds, node: Extract<MdNode, { kind: 'heading' }>): string {
+function headingXml(
+  opts: BuildOptions,
+  ids: ObjectIds,
+  node: Extract<MdNode, { kind: 'heading' }>,
+  extraChildren?: () => string,
+): string {
   const theme = opts.theme ?? DEFAULT_THEME
   const level = Math.min(6, Math.max(1, node.level))
   const size = theme.headingSizes[level] ?? theme.headingSizes[6] ?? '11.0pt'
@@ -253,7 +273,8 @@ function headingXml(opts: BuildOptions, ids: ObjectIds, node: Extract<MdNode, { 
   const spacing = HEADING_SPACING[level] ?? HEADING_SPACING[6]
   const html = `<span style='font-weight:bold'>${node.html}</span>`
   const own = objectAttrs(ids, node.source)
-  const children = node.children.length ? `<one:OEChildren>${nodesXml(node.children, opts, ids)}</one:OEChildren>` : ''
+  const childContent = (node.children.length ? nodesXml(node.children, opts, ids) : '') + (extraChildren?.() ?? '')
+  const children = childContent ? `<one:OEChildren>${childContent}</one:OEChildren>` : ''
   return (
     `<one:OE${own} alignment="left" spaceBefore="${spacing.before}" spaceAfter="${spacing.before}" spaceBetween="${spacing.between}" quickStyleIndex="${quickStyle}"${attributes}>` +
     meta('omk-source', node.source) +
@@ -296,80 +317,161 @@ function anchorSource(node: MdNode): string {
   return ''
 }
 
-function nodesXml(nodes: MdNode[], opts: BuildOptions, ids: ObjectIds): string {
+type NonListMdNode = Exclude<MdNode, { kind: 'list' }>
+type ListNode = Extract<MdNode, { kind: 'list' }>
+type SequenceItem =
+  | { kind: 'node'; node: MdNode }
+  | { kind: 'quoteParagraph'; paragraph: Inline }
+
+function isListSequenceItem(item: SequenceItem): item is { kind: 'node'; node: ListNode } {
+  return item.kind === 'node' && item.node.kind === 'list'
+}
+
+function quoteParagraphXml(ids: ObjectIds, paragraph: Inline, children?: () => string): string {
+  return simpleObject(ids, QS.quote, '', textContent(paragraph.source, paragraph.html), paragraph.source, children)
+}
+
+function nodeXml(node: NonListMdNode, opts: BuildOptions, ids: ObjectIds, extraChildren?: () => string): string {
   const theme = opts.theme ?? DEFAULT_THEME
-  return nodes
-    .map((node): string => {
-      switch (node.kind) {
-        case 'paragraph':
-          return simpleObject(ids, QS.p, '', textContent(node.source, node.html), node.source)
-        case 'heading':
-          return headingXml(opts, ids, node)
-        case 'code': {
-          const source = anchorSource(node)
-          const own = objectAttrs(ids, undefined, { role: 'code', source })
-          const table = singleCellTable(ids, theme.codeBackground, '1280.0', source, () =>
-            node.lines
-              .map((line) => `<one:OE${objectAttrs(ids, line.source)} alignment="left" spaceBetween="16.0" quickStyleIndex="${QS.code}">${textContent(line.source, line.html || `<span style="color:${theme.codeTextColor}"></span>`)}</one:OE>`)
-              .join(''),
-          )
-          return `<one:OE${own} alignment="left" spaceBefore="8.8" spaceAfter="8.8">${meta('omk-type', `code-${node.lang}`)}${table}</one:OE>`
-        }
-        case 'blockquote': {
-          const source = anchorSource(node)
-          const own = objectAttrs(ids, undefined, { role: 'blockquote', source })
-          const table = singleCellTable(ids, theme.quoteBackground, '12.0', source, () =>
-            node.paragraphs.map((p) => simpleObject(ids, QS.quote, '', textContent(p.source, p.html), p.source)).join('') +
-            nodesXml(node.children, opts, ids),
-          )
-          return `<one:OE${own} alignment="left" spaceBefore="8.8" spaceAfter="8.8">${meta('omk-type', 'blockquote')}${table}</one:OE>`
-        }
-        case 'list':
-          return node.items.map((item) => listItemXml(opts, ids, item, node.ordered)).join('')
-        case 'table': {
-          const columns = Math.max(1, ...node.rows.map((row) => row.length))
-          const colXml = Array.from({ length: columns }, (_, index) => `<one:Column index="${index}" width="120.0"/>`).join('')
-          const source = anchorSource(node)
-          const own = objectAttrs(ids, undefined, { role: 'table', source })
-          const tableAttrs = objectAttrs(ids, undefined, { role: 'Table', source })
-          const rows = node.rows
-            .map((row, rowIndex) => {
-              const rowSource = row[0]?.source ?? ''
-              const rowAttrs = objectAttrs(ids, undefined, { role: 'Row', source: rowSource })
-              const cells = row
-                .map((cell) => {
-                  const cellAttrs = objectAttrs(ids, undefined, { role: 'Cell', source: cell.source })
-                  const bodyStyle = rowIndex === 0 ? '' : ` style="${escapeXmlAttribute(theme.bodyStyle)}"`
-                  const quickStyle = rowIndex === 0 ? QS.thead : rowIndex % 2 === 1 ? QS.oddRow : QS.evenRow
-                  const content = simpleObject(ids, quickStyle, bodyStyle, textContent(cell.source, cell.html), cell.source)
-                  return `<one:Cell${cellAttrs}><one:OEChildren>${content}</one:OEChildren></one:Cell>`
-                })
-                .join('')
-              return `<one:Row${rowAttrs}>${cells}</one:Row>`
+  switch (node.kind) {
+    case 'paragraph':
+      return simpleObject(ids, QS.p, '', textContent(node.source, node.html), node.source, extraChildren)
+    case 'heading':
+      return headingXml(opts, ids, node, extraChildren)
+    case 'code': {
+      const source = anchorSource(node)
+      const own = objectAttrs(ids, undefined, { role: 'code', source })
+      const table = singleCellTable(ids, theme.codeBackground, '1280.0', source, () =>
+        node.lines
+          .map((line) => `<one:OE${objectAttrs(ids, line.source)} alignment="left" spaceBetween="16.0" quickStyleIndex="${QS.code}">${textContent(line.source, line.html || `<span style="color:${theme.codeTextColor}"></span>`)}</one:OE>`)
+          .join(''),
+      )
+      return `<one:OE${own} alignment="left" spaceBefore="8.8" spaceAfter="8.8">${meta('omk-type', `code-${node.lang}`)}${table}${oeChildrenXml(extraChildren)}</one:OE>`
+    }
+    case 'blockquote': {
+      const source = anchorSource(node)
+      const own = objectAttrs(ids, undefined, { role: 'blockquote', source })
+      const table = singleCellTable(ids, theme.quoteBackground, '12.0', source, () => {
+        const items: SequenceItem[] = [
+          ...node.paragraphs.map((paragraph): SequenceItem => ({ kind: 'quoteParagraph', paragraph })),
+          ...node.children.map((child): SequenceItem => ({ kind: 'node', node: child })),
+        ]
+        return renderSequence(items, opts, ids)
+      })
+      return `<one:OE${own} alignment="left" spaceBefore="8.8" spaceAfter="8.8">${meta('omk-type', 'blockquote')}${table}${oeChildrenXml(extraChildren)}</one:OE>`
+    }
+    case 'table': {
+      const columns = Math.max(1, ...node.rows.map((row) => row.length))
+      const colXml = Array.from({ length: columns }, (_, index) => `<one:Column index="${index}" width="120.0"/>`).join('')
+      const source = anchorSource(node)
+      const own = objectAttrs(ids, undefined, { role: 'table', source })
+      const tableAttrs = objectAttrs(ids, undefined, { role: 'Table', source })
+      const rows = node.rows
+        .map((row, rowIndex) => {
+          const rowSource = row[0]?.source ?? ''
+          const rowAttrs = objectAttrs(ids, undefined, { role: 'Row', source: rowSource })
+          const cells = row
+            .map((cell) => {
+              const cellAttrs = objectAttrs(ids, undefined, { role: 'Cell', source: cell.source })
+              const bodyStyle = rowIndex === 0 ? '' : ` style="${escapeXmlAttribute(theme.bodyStyle)}"`
+              const quickStyle = rowIndex === 0 ? QS.thead : rowIndex % 2 === 1 ? QS.oddRow : QS.evenRow
+              const content = simpleObject(ids, quickStyle, bodyStyle, textContent(cell.source, cell.html), cell.source)
+              return `<one:Cell${cellAttrs}><one:OEChildren>${content}</one:OEChildren></one:Cell>`
             })
             .join('')
-          return `<one:OE${own} alignment="left" spaceBefore="8.8" spaceAfter="8.8"><one:Table${tableAttrs} bordersVisible="true" hasHeaderRow="false"><one:Columns>${colXml}</one:Columns>${rows}</one:Table></one:OE>`
-        }
-        case 'math':
-          if (!node.display) return ''
-          return (
-            `<one:OE${objectAttrs(ids, node.source)} alignment="center" spaceBefore="8.8" spaceAfter="8.8" spaceBetween="16.0" quickStyleIndex="${QS.math}">` +
-            meta('omk-source', node.source) +
-            meta('omk-type', 'latex') +
-            textRun(node.html) +
-            '</one:OE>'
-          )
-        case 'mermaid':
-          return (
-            `<one:OE${objectAttrs(ids, node.source)} alignment="center" spaceBefore="8.8" spaceAfter="8.8" quickStyleIndex="${QS.math}">` +
-            meta('omk-source', node.source) +
-            meta('omk-type', 'mermaid') +
-            imageXml(node.image, ids, node.source) +
-            '</one:OE>'
-          )
-      }
-    })
+          return `<one:Row${rowAttrs}>${cells}</one:Row>`
+        })
+        .join('')
+      return `<one:OE${own} alignment="left" spaceBefore="8.8" spaceAfter="8.8"><one:Table${tableAttrs} bordersVisible="true" hasHeaderRow="false"><one:Columns>${colXml}</one:Columns>${rows}</one:Table>${oeChildrenXml(extraChildren)}</one:OE>`
+    }
+    case 'math': {
+      if (!node.display) return ''
+      const own = objectAttrs(ids, node.source)
+      return (
+        `<one:OE${own} alignment="center" spaceBefore="8.8" spaceAfter="8.8" spaceBetween="16.0" quickStyleIndex="${QS.math}">` +
+        meta('omk-source', node.source) +
+        meta('omk-type', 'latex') +
+        textRun(node.html) +
+        oeChildrenXml(extraChildren) +
+        '</one:OE>'
+      )
+    }
+    case 'mermaid': {
+      const own = objectAttrs(ids, node.source)
+      const image = imageXml(node.image, ids, node.source)
+      return (
+        `<one:OE${own} alignment="center" spaceBefore="8.8" spaceAfter="8.8" quickStyleIndex="${QS.math}">` +
+        meta('omk-source', node.source) +
+        meta('omk-type', 'mermaid') +
+        image +
+        oeChildrenXml(extraChildren) +
+        '</one:OE>'
+      )
+    }
+  }
+}
+
+function listItemsXml(lists: ListNode[], opts: BuildOptions, ids: ObjectIds): string {
+  return lists
+    .map((list) => list.items.map((item) => listItemXml(opts, ids, item, list.ordered)).join(''))
     .join('')
+}
+
+/** 列表位于序列开头、没有可挂载的前驱块时使用的容器 OE。 */
+function listContainerXml(lists: ListNode[], opts: BuildOptions, ids: ObjectIds): string {
+  const source = anchorSource(lists[0]!)
+  const own = objectAttrs(ids, undefined, { role: 'list', source })
+  const items = listItemsXml(lists, opts, ids)
+  return `<one:OE${own} alignment="left">${meta('omk-type', 'list')}<one:OEChildren>${items}</one:OEChildren></one:OE>`
+}
+
+/**
+ * 按顺序渲染节点。顶层列表不再直接挂在 Outline 根级（OneNote 会把根级列表符号悬挂到正文列左侧），
+ * 而是由宿主块在自身 OEChildren 中传入列表项，使其比普通段落深一层，和 OneNote 手动输入的列表一致，
+ * 同时不会额外产生空段落行。只有列表位于序列开头、没有可挂载的前驱块时才生成空的列表容器 OE。
+ */
+function renderSequence(items: SequenceItem[], opts: BuildOptions, ids: ObjectIds): string {
+  const out: string[] = []
+  let index = 0
+  while (index < items.length) {
+    const item = items[index]!
+    if (isListSequenceItem(item)) {
+      const lists: ListNode[] = []
+      while (index < items.length) {
+        const current = items[index]!
+        if (!isListSequenceItem(current)) break
+        lists.push(current.node)
+        index++
+      }
+      out.push(listContainerXml(lists, opts, ids))
+      continue
+    }
+    const following: ListNode[] = []
+    let next = index + 1
+    while (next < items.length) {
+      const candidate = items[next]!
+      if (!isListSequenceItem(candidate)) break
+      following.push(candidate.node)
+      next++
+    }
+    const children = following.length ? () => listItemsXml(following, opts, ids) : undefined
+    const xml =
+      item.kind === 'node'
+        ? nodeXml(item.node as NonListMdNode, opts, ids, children)
+        : quoteParagraphXml(ids, item.paragraph, children)
+    if (xml) out.push(xml)
+    else if (following.length) out.push(listContainerXml(following, opts, ids))
+    index = next
+  }
+  return out.join('')
+}
+
+function nodesXml(nodes: MdNode[], opts: BuildOptions, ids: ObjectIds): string {
+  return renderSequence(
+    nodes.map((node): SequenceItem => ({ kind: 'node', node })),
+    opts,
+    ids,
+  )
 }
 
 /**

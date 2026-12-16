@@ -15,7 +15,7 @@ import type { ObjectIdSource } from './xmlBuilder'
 import { browserParse, metaValue, type ParseXml } from './xmlParser'
 
 /** 参与锚点匹配的无源码结构对象角色。 */
-export type StructureRole = 'code' | 'blockquote' | 'table' | 'Table' | 'Row' | 'Cell' | 'Image'
+export type StructureRole = 'list' | 'code' | 'blockquote' | 'table' | 'Table' | 'Row' | 'Cell' | 'Image'
 
 /** 结构对象的稳定键：角色 + 块内首个源码 + 同键出现序号（序号用 NUL 分隔避免源码碰撞）。 */
 export function structureAnchor(role: StructureRole, source: string, index: number): string {
@@ -78,6 +78,7 @@ function structuralRole(element: Element): StructureRole | null {
     case 'OE': {
       if (metaValue(element, 'omk-source') !== null) return null
       const type = metaValue(element, 'omk-type')
+      if (type === 'list') return 'list'
       if (type?.startsWith('code-')) return 'code'
       if (type === 'blockquote') return 'blockquote'
       if (Array.from(element.children).some((child) => child.localName === 'Table')) return 'table'
@@ -197,13 +198,22 @@ function exactPairs(oldSources: string[], newSources: string[]): Array<[number, 
 function similarity(a: string, b: string): number {
   if (a === b) return 1
   if (!a.length || !b.length) return 0
-  const dp: number[][] = Array.from({ length: a.length + 1 }, () => Array<number>(b.length + 1).fill(0))
-  for (let i = 1; i <= a.length; i++) {
-    for (let j = 1; j <= b.length; j++) {
-      dp[i][j] = a[i - 1] === b[j - 1] ? dp[i - 1][j - 1] + 1 : Math.max(dp[i - 1][j], dp[i][j - 1])
+  // LCS 对称：把较短的字符串放到列方向，仅保留上一行，避免长段落比较时分配 O(n*m) 内存
+  const rows = a.length >= b.length ? a : b
+  const cols = a.length >= b.length ? b : a
+  let previous = new Uint32Array(cols.length + 1)
+  let current = new Uint32Array(cols.length + 1)
+  for (let i = 1; i <= rows.length; i++) {
+    for (let j = 1; j <= cols.length; j++) {
+      current[j] =
+        rows[i - 1] === cols[j - 1] ? previous[j - 1]! + 1 : Math.max(previous[j]!, current[j - 1]!)
     }
+    const swap = previous
+    previous = current
+    current = swap
+    current.fill(0)
   }
-  return dp[a.length][b.length] / Math.max(a.length, b.length)
+  return previous[cols.length]! / Math.max(a.length, b.length)
 }
 
 /**

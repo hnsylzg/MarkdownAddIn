@@ -55,6 +55,33 @@ function sourceIds(xml: string): Map<string, string[]> {
   return map
 }
 
+/** 把新结构页面还原为旧版结构：顶层列表项直接挂在 Outline 根 OEChildren 下（用于迁移测试）。 */
+function flattenTopLevelLists(xml: string): string {
+  const dom = new JSDOM(xml, { contentType: 'application/xml' })
+  const doc = dom.window.document
+  const one = 'http://schemas.microsoft.com/office/onenote/2013/onenote'
+  const rootChildren = doc.getElementsByTagNameNS(one, 'Outline')[0]!.getElementsByTagNameNS(one, 'OEChildren')[0]!
+  const isListOe = (oe: Element) => Array.from(oe.children).some((child) => child.localName === 'List' || child.localName === 'Tag')
+  for (const oe of Array.from(rootChildren.children)) {
+    if (oe.localName !== 'OE') continue
+    const children = Array.from(oe.children).find((child) => child.localName === 'OEChildren')
+    if (!children) continue
+    const childOes = Array.from(children.children).filter((child) => child.localName === 'OE')
+    if (childOes.length === 0 || !childOes.every(isListOe)) continue
+    const isContainer = Array.from(oe.children).some(
+      (child) => child.localName === 'Meta' && child.getAttribute('name') === 'omk-type' && child.getAttribute('content') === 'list',
+    )
+    const anchor = oe.nextSibling
+    for (const item of childOes) {
+      if (isContainer) rootChildren.insertBefore(item, oe)
+      else rootChildren.insertBefore(item, anchor)
+    }
+    if (isContainer) rootChildren.removeChild(oe)
+    else oe.removeChild(children)
+  }
+  return new dom.window.XMLSerializer().serializeToString(doc)
+}
+
 const initialMarkdown = `# OneMark 端到端测试
 
 第一段：原始内容 A。
@@ -94,6 +121,7 @@ $$ x^2 + y^2 = r^2 $$
 `
 
 let pageId = ''
+let migrationPageId = ''
 try {
   pageId = await com('create')
   assert.ok(pageId, 'OneNote 没有返回测试页 ID')
@@ -158,6 +186,61 @@ try {
   )
   console.log('Ctrl+, 读回还原通过：Markdown 与编辑后源码逐字一致')
 
+  // 4.5) 旧版扁平列表页面原地迁移：列表项带旧 objectID 从根级移动到宿主块 OEChildren 下
+  const migrationMarkdown = [
+    '# 迁移测试',
+    '',
+    '段落甲',
+    '',
+    '- 列表项一',
+    '- 列表项二',
+    '  - 嵌套子项',
+    '',
+    '中间段落',
+    '',
+    '- [x] 已完成任务',
+    '- [ ] 待办任务',
+    '',
+    '结尾段落',
+  ].join('\n')
+  const migrationName = 'OneMark 列表迁移测试'
+  migrationPageId = await com('create')
+  assert.ok(migrationPageId, 'OneNote 没有返回迁移测试页 ID')
+  const migrationNodes = await markdownToNodes(migrationMarkdown)
+  const newLayoutXml = buildPageXml(migrationNodes, { pageId: migrationPageId, name: migrationName, lang: 'zh-CN' })
+  const oldLayoutXml = flattenTopLevelLists(newLayoutXml)
+  assert.notEqual(oldLayoutXml, newLayoutXml, '测试前提失败：旧版扁平列表结构转换没有生效')
+  const migrationOldFile = await writeTmp('e2e-migration-old.xml', oldLayoutXml)
+  console.log(await com('write', ['-InputFile', migrationOldFile]))
+  const migrationOldReadFile = path.join(tmp, 'e2e-migration-old-readback.xml')
+  await com('read', ['-PageId', migrationPageId, '-OutputFile', migrationOldReadFile])
+  const migrationOldReadback = await fs.readFile(migrationOldReadFile, 'utf8')
+  assert.equal(parseOneNotePage(migrationOldReadback, parse).markdown, migrationMarkdown, '旧版扁平结构页面写入后还原不一致')
+  const oldIdsBySource = sourceIds(migrationOldReadback)
+  const migrationPlan = createSyncPlan(migrationOldReadback, migrationNodes, parse)
+  const migrationXml = buildPageXml(migrationNodes, {
+    pageId: migrationPageId,
+    name: migrationName,
+    lang: 'zh-CN',
+    objectIds: migrationPlan,
+  })
+  const migrationFile = await writeTmp('e2e-migration-new.xml', migrationXml)
+  console.log(await com('write', ['-InputFile', migrationFile]))
+  const migrationNewReadFile = path.join(tmp, 'e2e-migration-new-readback.xml')
+  await com('read', ['-PageId', migrationPageId, '-OutputFile', migrationNewReadFile])
+  const migrationNewReadback = await fs.readFile(migrationNewReadFile, 'utf8')
+  assert.equal(parseOneNotePage(migrationNewReadback, parse).markdown, migrationMarkdown, '迁移到新列表结构后还原不一致')
+  const newIdsBySource = sourceIds(migrationNewReadback)
+  for (const source of ['列表项一', '列表项二', '嵌套子项', '已完成任务', '待办任务']) {
+    assert.deepEqual(newIdsBySource.get(source), oldIdsBySource.get(source), `迁移后「${source}」的 objectID 未复用`)
+  }
+  assert.equal(
+    indexExistingPage(migrationNewReadback, parse).sources.length,
+    sourcesFromNodes(migrationNodes).length,
+    '迁移后源码对象数量不一致',
+  )
+  console.log('旧版扁平列表页面迁移通过：objectID 全部复用，重新读回还原一致')
+
   // 5) 错误路径：不存在的页面必须抛出明确错误，而不是静默失败
   const missingId = '{00000000-0000-0000-0000-000000000000}{1}{B0}'
   await assert.rejects(
@@ -166,14 +249,18 @@ try {
   )
   console.log('异常路径通过：读取不存在页面返回明确错误')
 } finally {
-  if (pageId) {
+  for (const [id, label] of [
+    [pageId, '测试页'],
+    [migrationPageId, '迁移测试页'],
+  ] as const) {
+    if (!id) continue
     try {
-      console.log(await com('delete', ['-PageId', pageId]))
-      console.log(`测试页已清理：${pageId}`)
+      console.log(await com('delete', ['-PageId', id]))
+      console.log(`${label}已清理：${id}`)
     } catch (error) {
-      console.error(`清理测试页失败，请手动删除 ${pageId}：${(error as Error).message}`)
+      console.error(`清理${label}失败，请手动删除 ${id}：${(error as Error).message}`)
       process.exitCode = 1
     }
-    await fs.rm(marker, { force: true })
   }
+  if (pageId) await fs.rm(marker, { force: true })
 }

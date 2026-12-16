@@ -19,7 +19,7 @@ import {
   quickStyleDefAttributes,
 } from './xmlBuilder'
 import { createSyncPlan } from './objectSync'
-import { browserParse, parseOneNotePage, type ParseXml } from './xmlParser'
+import { browserParse, metaValue, parseOneNotePage, type ParseXml } from './xmlParser'
 import { ONE_NAMESPACE, type MdNode } from './types'
 
 export type InPlaceAction =
@@ -239,9 +239,13 @@ function extractPageSource(pageXml: string, parse: ParseXml): string {
   let previousRendered = false
   let previousKind: 'list' | 'block' | 'blank' = 'blank'
   const pushPlainLine = (line: string) => {
+    const kind: 'list' | 'block' | 'blank' = !line.trim() ? 'blank' : isListLine(line) ? 'list' : 'block'
+    if (kind !== 'blank' && previousRendered && previousKind !== 'blank' && !(kind === 'list' && previousKind === 'list')) {
+      lines.push('')
+    }
     lines.push(line)
     previousRendered = false
-    previousKind = !line.trim() ? 'blank' : isListLine(line) ? 'list' : 'block'
+    previousKind = kind
   }
   for (const outline of outlines) {
     for (const oe of bodyOesOfOutline(outline)) {
@@ -251,7 +255,7 @@ function extractPageSource(pageXml: string, parse: ParseXml): string {
         const nonEmpty = mdLines.filter((line) => line.trim())
         if (nonEmpty.length === 0) continue
         const kind = isListLine(nonEmpty[0]) ? 'list' : 'block'
-        if (previousRendered && previousKind !== 'blank' && !(kind === 'list' && previousKind === 'list')) {
+        if (previousKind !== 'blank' && !(kind === 'list' && previousKind === 'list')) {
           lines.push('')
         }
         lines.push(...mdLines)
@@ -525,6 +529,23 @@ function findSelectionRoots(pageDoc: Document, selectionDoc: Document): Selectio
     throw new Error('没有找到选区对应的页面内容，请重新在 OneNote 中选中要转换的内容')
   }
 
+  // 顶层列表被包在 omk-type="list" 容器 OE 的 OEChildren 中：如果选中的是该容器内的全部列表项，
+  // 把容器本身提升为选区根，保证它与其它顶层内容块处于同一层级，替换时整体处理。
+  const promoted = new Set<Element>()
+  for (const oe of matched) {
+    const childrenEl = oe.parentElement
+    if (!childrenEl || childrenEl.localName !== 'OEChildren') continue
+    const container = childrenEl.parentElement
+    if (!container || container.localName !== 'OE' || metaValue(container, 'omk-type') !== 'list') continue
+    const siblings = childrenByLocalName(childrenEl, 'OE')
+    if (siblings.length > 0 && siblings.every((sibling) => matched.has(sibling))) promoted.add(container)
+  }
+  for (const container of promoted) {
+    if (matched.has(container)) continue
+    matched.add(container)
+    matchedOrder.push(container)
+  }
+
   // 选中内容可能同时包含父 OE 与嵌套子 OE，只保留最外层根节点
   const roots = matchedOrder.filter((oe) => {
     let parent = oe.parentElement
@@ -560,10 +581,23 @@ function insertBefore(parent: Element, anchor: Element | null, nodes: Element[])
 }
 
 function replaceRootsWithNodes(match: SelectionMatch, replacement: Element[]): void {
+  const parent = match.parent
+  const host = parent.parentElement
+  if (host && host.localName === 'OE') {
+    // 选区位于宿主 OE 的 OEChildren 内（例如挂在前一段落下的列表项）：替换内容放到宿主块之后的同级位置，
+    // 否则还原出的源码 OE 会留在 OEChildren 内，被解析当作嵌套内容而丢失。
+    const insertParent = host.parentElement
+    if (!insertParent) throw new Error('选区定位失败')
+    for (const root of match.roots) parent.removeChild(root)
+    if (childrenByLocalName(parent, 'OE').length === 0) host.removeChild(parent)
+    const anchor = host.nextSibling
+    for (const node of replacement) insertParent.insertBefore(node, anchor)
+    return
+  }
   const anchor = match.roots[0] ?? null
   if (!anchor) throw new Error('选区定位失败')
-  insertBefore(match.parent, anchor, replacement)
-  for (const root of match.roots) match.parent.removeChild(root)
+  insertBefore(parent, anchor, replacement)
+  for (const root of match.roots) parent.removeChild(root)
 }
 
 function trimTrailingNewline(source: string): string {
@@ -644,6 +678,12 @@ function restoreSelection(
     throw new Error('选区中的内容无法还原为 Markdown 源码，请完整选中已转换的内容块')
   }
   const match = findSelectionRoots(pageDoc, selectionDoc)
+  // 选区位于宿主 OE 的 OEChildren 内（例如挂在前一段落/标题下的列表项）时，
+  // 源码会整体移到宿主块之后；只选中其中一部分会导致剩余项顺序错位，因此要求完整选中。
+  const host = match.parent.parentElement
+  if (host && host.localName === 'OE' && childrenByLocalName(match.parent, 'OE').length > match.roots.length) {
+    throw new Error('还原选区请完整选中整个列表或内容块后再操作')
+  }
   for (const root of match.roots) {
     const id = root.getAttribute('objectID') ?? ''
     const selectedText = match.selectionTextById.get(id)

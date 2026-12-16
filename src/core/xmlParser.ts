@@ -94,20 +94,23 @@ function readObject(oe: Element, warnings: string[]): { node: MdNode | null; pen
   const pendingChildren = children ? childrenByLocalName(children, 'OE') : []
   const container = { node: null, pendingChildren: [] as Element[] }
 
+  // 顶层列表容器：本身不产生块，继续向下收集其中的列表项
+  if (type === 'list') return { node: null, pendingChildren }
   if (type?.startsWith('code-')) {
-    const lines = sourceObjects(oe).map(toInline)
+    // 只读取单格表格内的代码行；直接挂在代码块 OE 下的 OEChildren 是后续列表等块，不是代码内容
+    const lines = tableCellObjects(oe).map(toInline)
     if (lines.length === 0) warnings.push(`空代码块：${type}`)
-    return { ...container, node: { kind: 'code', lang: type.slice('code-'.length), lines } }
+    return { pendingChildren, node: { kind: 'code', lang: type.slice('code-'.length), lines } }
   }
   if (type === 'blockquote') {
     // 直接读取单元格下的 OE：段落保留为 Inline，列表/代码块等保留为子节点层级
     const nested = walk(tableCellObjects(oe), warnings)
     const paragraphs = nested.flatMap((node) => (node.kind === 'paragraph' ? [{ source: node.source, html: node.html }] : []))
     const children = nested.filter((node) => node.kind !== 'paragraph')
-    return { ...container, node: { kind: 'blockquote', paragraphs, children } }
+    return { pendingChildren, node: { kind: 'blockquote', paragraphs, children } }
   }
   if (type === 'latex') {
-    return { ...container, node: { kind: 'math', display: true, source: source ?? '', tex: '', html: textHtml(oe) } }
+    return { pendingChildren, node: { kind: 'math', display: true, source: source ?? '', tex: '', html: textHtml(oe) } }
   }
   if (type === 'mermaid') {
     const image = childByLocalName(oe, 'Image')
@@ -115,7 +118,7 @@ function readObject(oe: Element, warnings: string[]): { node: MdNode | null; pen
     const size = image && childByLocalName(image, 'Size')
     const number = (name: string) => Number(size?.getAttribute(name)) || 1
     return {
-      ...container,
+      pendingChildren,
       node: {
         kind: 'mermaid',
         source: source ?? '',
@@ -132,7 +135,7 @@ function readObject(oe: Element, warnings: string[]): { node: MdNode | null; pen
         return first ? toInline(first) : { source: '', html: '' }
       }),
     )
-    return { ...container, node: { kind: 'table', rows } }
+    return { pendingChildren, node: { kind: 'table', rows } }
   }
 
   if (type?.startsWith('heading-')) {
@@ -168,7 +171,12 @@ function walk(objects: Element[], warnings: string[]): MdNode[] {
     const { node, pendingChildren } = readObject(oe, warnings)
     const nested = walk(pendingChildren, warnings)
     if (!node) {
-      nodes.push(...nested)
+      // 无源码容器（如顶层列表容器）里的子节点继续按平级处理；相邻列表容器仍合并为一个列表块
+      for (const child of nested) {
+        const last = nodes[nodes.length - 1]
+        if (isList(child) && last && isList(last)) last.items.push(...child.items)
+        else nodes.push(child)
+      }
       continue
     }
     if (node.kind === 'heading') {

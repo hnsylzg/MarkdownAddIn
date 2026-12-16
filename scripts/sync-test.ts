@@ -151,4 +151,21 @@ for (const key of replacedCodeAnchors) {
 assert.equal(parseOneNotePage(driftUpdatedXml, parse).markdown, driftAfter, '结构漂移用例还原结果不一致')
 console.log('案例三：整块替换代码块 + 稳定引用/表格结构 ID: 通过（12 个结构锚点保留，旧块 ID 已清除）')
 
+// 案例四：页面开头列表的容器（omk-type=list）作为结构对象锚定，列表修改时复用 objectID
+const listBeforeNodes = await markdownToNodes('- 列表项一\n- 列表项二')
+const listAfterNodes = await markdownToNodes('- 列表项一\n- 列表项二改写')
+const listOldXml = simulateOneNoteIds(buildPageXml(listBeforeNodes, { pageId, name: pageName }))
+const listOldIndex = indexExistingPage(listOldXml, parse)
+const listAnchor = structureAnchor('list', '列表项一', 0)
+const listOldIds = listOldIndex.anchored.get(listAnchor) ?? []
+assert.ok(listOldIds.length > 0, '测试前提失败：旧页面缺少开头列表容器锚点')
+const listPlan = createSyncPlan(listOldXml, listAfterNodes, parse)
+const listUpdatedXml = buildPageXml(listAfterNodes, { pageId, name: pageName, objectIds: listPlan })
+assert.ok(listUpdatedXml.includes(`objectID="${listOldIds[0]}"`), '开头列表容器没有沿用旧 objectID')
+// 删除整个列表后，旧容器 objectID 不应残留
+const listRemovedNodes = await markdownToNodes('结尾段')
+const listRemovedXml = buildPageXml(listRemovedNodes, { pageId, name: pageName, objectIds: createSyncPlan(listOldXml, listRemovedNodes, parse) })
+assert.ok(!listRemovedXml.includes(`objectID="${listOldIds[0]}"`), '已删除列表的容器 objectID 仍在更新 XML 中')
+console.log('案例四：开头列表容器锚定与复用: 通过')
+
 console.log('全部同步用例通过')

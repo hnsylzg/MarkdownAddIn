@@ -61,6 +61,7 @@ else {
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
     if (a[i] !== b[i]) console.log(`  行 ${i + 1}\n    - ${JSON.stringify(a[i])}\n    + ${JSON.stringify(b[i])}`)
   }
+  throw new Error('往返结果不一致：Markdown → XML → Markdown 不再是无损转换')
 }
 
 if (args.includes('--write')) {

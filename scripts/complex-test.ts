@@ -40,6 +40,89 @@ const nested = `# 标题
 >   1. 引用内有序子项`
 const nestedResult = await checkRoundTrip('嵌套列表/任务/引用', nested)
 assert.ok(nestedResult.xml.includes('<one:TagDef index="0" type="99" symbol="3"'), '任务标记应使用 OneNote 原生 To Do 类型（type=99, symbol=3）')
+{
+  // 顶层列表项必须比普通段落深一层（挂在前面块的 OEChildren 中或列表容器中）；
+  // 若与段落同级直接挂在 Outline 下，OneNote 会把列表符号挂在正文列左侧（悬挂）。
+  const ns = 'http://schemas.microsoft.com/office/onenote/2013/onenote'
+  const directChild = (element: Element, localName: string) =>
+    Array.from(element.children).find((child) => child.localName === localName)
+  const directOes = (element: Element) =>
+    Array.from(element.children).filter((child) => child.localName === 'OE')
+  const hasMeta = (element: Element, name: string, content?: string) =>
+    Array.from(element.children).some(
+      (child) =>
+        child.localName === 'Meta' &&
+        child.getAttribute('name') === name &&
+        (content === undefined || child.getAttribute('content') === content),
+    )
+  const outlineDepth = (oe: Element): number => {
+    let depth = 0
+    let node: Element | null = oe.parentElement
+    while (node) {
+      if (node.localName === 'OEChildren') depth++
+      node = node.parentElement
+    }
+    return depth
+  }
+  const nestedDoc = parse(nestedResult.xml)
+  const nestedRoot = nestedDoc.getElementsByTagNameNS(ns, 'Outline')[0]!.getElementsByTagNameNS(ns, 'OEChildren')[0]!
+  const nestedTopOes = directOes(nestedRoot)
+  assert.equal(
+    nestedTopOes.some((oe) => directChild(oe, 'List') !== undefined),
+    false,
+    '顶层列表项不应与普通段落同级直接挂在 Outline 下',
+  )
+  const headingOe = nestedTopOes.find((oe) => hasMeta(oe, 'omk-source', '# 标题'))
+  assert.ok(headingOe, '测试前提失败：没有找到标题 OE')
+  const nestedListItems = Array.from(nestedDoc.getElementsByTagNameNS(ns, 'OE')).filter((oe) => directChild(oe, 'List') !== undefined)
+  assert.ok(nestedListItems.length > 0, '测试前提失败：没有找到列表项')
+  assert.ok(
+    nestedListItems.every((item) => outlineDepth(item) > outlineDepth(headingOe!)),
+    '顶层列表项必须比普通段落至少深一层',
+  )
+
+  // 段落后的列表应直接挂在该段落的 OEChildren 里，不额外生成占位容器 OE（否则列表前多出一个空行）
+  const plainListXml = buildPageXml(await markdownToNodes('段落甲\n\n- 列表项一\n- 列表项二\n\n段落乙'), { pageId, name: 'test' })
+  const plainDoc = parse(plainListXml)
+  const plainRoot = plainDoc.getElementsByTagNameNS(ns, 'Outline')[0]!.getElementsByTagNameNS(ns, 'OEChildren')[0]!
+  const plainTopOes = directOes(plainRoot)
+  assert.equal(
+    plainTopOes.filter((oe) => hasMeta(oe, 'omk-type', 'list')).length,
+    0,
+    '段落后的列表不应生成空的列表容器 OE',
+  )
+  const plainParagraph = plainTopOes.find((oe) => hasMeta(oe, 'omk-source', '段落甲'))
+  assert.ok(plainParagraph, '测试前提失败：没有找到段落甲 OE')
+  const plainListChildren = directChild(plainParagraph!, 'OEChildren')
+  assert.ok(
+    plainListChildren && directOes(plainListChildren).some((oe) => directChild(oe, 'List') !== undefined),
+    '段落后的列表项应挂在前一段落的 OEChildren 中',
+  )
+  assert.equal(parseOneNotePage(plainListXml, parse).markdown, '段落甲\n\n- 列表项一\n- 列表项二\n\n段落乙', '段落与列表往返结果不一致')
+
+  // 页面开头的列表没有前驱块时退回列表容器，仍保持一层缩进
+  const leadingXml = buildPageXml(await markdownToNodes('- 开头列表一\n- 开头列表二'), { pageId, name: 'test' })
+  const leadingDoc = parse(leadingXml)
+  const leadingRoot = leadingDoc.getElementsByTagNameNS(ns, 'Outline')[0]!.getElementsByTagNameNS(ns, 'OEChildren')[0]!
+  const leadingContainer = directOes(leadingRoot).find((oe) => hasMeta(oe, 'omk-type', 'list'))
+  assert.ok(leadingContainer, '页面开头的列表应包在 omk-type=list 容器 OE 中')
+  const leadingChildren = directChild(leadingContainer!, 'OEChildren')
+  assert.ok(
+    leadingChildren && directOes(leadingChildren).some((oe) => directChild(oe, 'List') !== undefined),
+    '开头列表容器内应是列表项',
+  )
+  assert.equal(parseOneNotePage(leadingXml, parse).markdown, '- 开头列表一\n- 开头列表二', '开头列表的 Markdown 往返不一致')
+
+  // 相邻的无序/有序/任务列表块重建后仍按连续列表合并还原，不额外插入空行
+  const mixed = ['- 无序一', '1. 有序一', '- [x] 任务'].join('\n')
+  const mixedParsed = parseOneNotePage(buildPageXml(await markdownToNodes(mixed), { pageId, name: 'test' }), parse)
+  assert.equal(mixedParsed.markdown, mixed, '相邻列表块重新生成后引入了额外空行')
+
+  // 代码块后的列表挂在代码块 OE 的 OEChildren 中，回读时代码块不能把列表项误当成代码行
+  const codeList = ['```python', 'print(1)', '```', '', '- 代码后列表'].join('\n')
+  const codeListXml = buildPageXml(await markdownToNodes(codeList), { pageId, name: 'test' })
+  assert.equal(parseOneNotePage(codeListXml, parse).markdown, codeList, '代码块后的列表还原结果不一致')
+}
 
 // 2. 代码块：缩进、空行、XML 特殊字符与 ]]>
 const code = [
