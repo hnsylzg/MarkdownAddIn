@@ -123,7 +123,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\unregister-addin.ps1
 
 卸载脚本会删除上述当前用户的 COM、加载项注册项。完整卸载脚本 `scripts/uninstall-addin.ps1` 还会清理 TypeLib 注册项并删除安装目录中的文件。
 
-WebView2 用户数据目录固定在当前用户本地应用数据目录下，不会写入安装目录。加载项运行日志写入本地应用数据目录的 `addin.log`。
+WebView2 用户数据目录固定在当前用户本地应用数据目录下，不会写入安装目录。加载项运行日志写入本地应用数据目录的 `addin.log`；“导入 Markdown / 导出 Markdown”最近使用的目录记录在 `settings.json`，下次打开文件对话框会回到该目录。
 
 ## 在 OneNote 中启用与验证
 

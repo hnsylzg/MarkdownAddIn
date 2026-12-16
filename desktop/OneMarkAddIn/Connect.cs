@@ -30,6 +30,17 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
         "OneMark",
         "addin.log");
 
+    private static readonly string SettingsPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "OneMark",
+        "settings.json");
+
+    private sealed class AddInSettings
+    {
+        public string? LastImportDirectory { get; set; }
+        public string? LastExportDirectory { get; set; }
+    }
+
     static Connect()
     {
         // DllHost 代理进程不会读取 OneMarkAddIn.dll.config 的绑定重定向，
@@ -367,8 +378,50 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
         return owner != IntPtr.Zero ? dialog.ShowDialog(new ForegroundWindowOwner(owner)) : dialog.ShowDialog();
     }
 
+    private sealed class AddInSettingsStore
+    {
+        public static AddInSettings Load()
+        {
+            try
+            {
+                if (File.Exists(SettingsPath))
+                {
+                    var settings = JsonSerializer.Deserialize<AddInSettings>(File.ReadAllText(SettingsPath, Encoding.UTF8));
+                    if (settings != null) return settings;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log($"Load settings warning: {ex.Message}");
+            }
+            return new AddInSettings();
+        }
+
+        public static void Save(AddInSettings settings)
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
+                var json = JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true });
+                File.WriteAllText(SettingsPath, json, new UTF8Encoding(false));
+            }
+            catch (Exception ex)
+            {
+                Log($"Save settings warning: {ex.Message}");
+            }
+        }
+    }
+
+    private static string ResolveInitialDirectory(string? preferred, string? fallback = null)
+    {
+        if (!string.IsNullOrWhiteSpace(preferred) && Directory.Exists(preferred)) return preferred!;
+        if (!string.IsNullOrWhiteSpace(fallback) && Directory.Exists(fallback)) return fallback!;
+        return Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+    }
+
     private static string? PickImportFile()
     {
+        var settings = AddInSettingsStore.Load();
         using var dialog = new OpenFileDialog
         {
             Title = "导入 Markdown",
@@ -377,13 +430,22 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
             Multiselect = false,
             RestoreDirectory = true,
         };
-        var defaultDir = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-        if (!string.IsNullOrWhiteSpace(defaultDir)) dialog.InitialDirectory = defaultDir;
-        return ShowFileDialog(dialog) == DialogResult.OK ? dialog.FileName : null;
+        var initialDir = ResolveInitialDirectory(settings.LastImportDirectory, settings.LastExportDirectory);
+        if (!string.IsNullOrWhiteSpace(initialDir)) dialog.InitialDirectory = initialDir;
+        if (ShowFileDialog(dialog) != DialogResult.OK) return null;
+        var directory = Path.GetDirectoryName(dialog.FileName);
+        if (!string.IsNullOrWhiteSpace(directory) && Directory.Exists(directory)
+            && !string.Equals(directory, settings.LastImportDirectory, StringComparison.OrdinalIgnoreCase))
+        {
+            settings.LastImportDirectory = directory;
+            AddInSettingsStore.Save(settings);
+        }
+        return dialog.FileName;
     }
 
     private static string? PickExportFile(string suggestedName)
     {
+        var settings = AddInSettingsStore.Load();
         using var dialog = new SaveFileDialog
         {
             Title = "导出 Markdown",
@@ -394,9 +456,17 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
             RestoreDirectory = true,
             FileName = suggestedName + ".md",
         };
-        var defaultDir = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-        if (!string.IsNullOrWhiteSpace(defaultDir)) dialog.InitialDirectory = defaultDir;
-        return ShowFileDialog(dialog) == DialogResult.OK ? dialog.FileName : null;
+        var initialDir = ResolveInitialDirectory(settings.LastExportDirectory, settings.LastImportDirectory);
+        if (!string.IsNullOrWhiteSpace(initialDir)) dialog.InitialDirectory = initialDir;
+        if (ShowFileDialog(dialog) != DialogResult.OK) return null;
+        var directory = Path.GetDirectoryName(dialog.FileName);
+        if (!string.IsNullOrWhiteSpace(directory) && Directory.Exists(directory)
+            && !string.Equals(directory, settings.LastExportDirectory, StringComparison.OrdinalIgnoreCase))
+        {
+            settings.LastExportDirectory = directory;
+            AddInSettingsStore.Save(settings);
+        }
+        return dialog.FileName;
     }
 
     private static string SafeFileName(string? name)
