@@ -1,0 +1,21 @@
+# Dependencies
+node_modules/
+
+# Web build output
+dist/
+release/
+tmp/
+
+# .NET build output
+desktop/**/bin/
+desktop/**/obj/
+
+# IDE and user-specific files
+.vs/
+*.user
+*.suo
+
+# Local logs and OS metadata
+*.log
+.DS_Store
+Thumbs.db

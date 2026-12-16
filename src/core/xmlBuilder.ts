@@ -1,0 +1,428 @@
+import type { ListItem, MdNode, MermaidImage } from './types'
+import { ONE_NAMESPACE } from './types'
+import { sourcesFromNodes, structureAnchor, type StructureRole } from './objectSync'
+
+/**
+ * OneMark 主题中与 sample-page.xml 对应的数值。
+ * 这些值来自 default 主题的一份样本；更换主题时只需替换这里。
+ */
+export interface OneMarkTheme {
+  fontFamily: string
+  /** 正文行高与字号，写入 `one:OE/@style`。 */
+  bodyStyle: string
+  headingSizes: Record<number, string>
+  codeBackground: string
+  quoteBackground: string
+  codeTextColor: string
+}
+
+export const DEFAULT_THEME: OneMarkTheme = {
+  fontFamily: "'Microsoft YaHei'",
+  bodyStyle: "line-height:16pt;font-family:'Microsoft YaHei';\nfont-size:11.0pt",
+  headingSizes: { 1: '22.0pt', 2: '19.25pt', 3: '16.5pt', 4: '14.0pt', 5: '12.0pt', 6: '11.0pt' },
+  codeBackground: '#0D1117',
+  quoteBackground: '#E2F5FE',
+  codeTextColor: '#C9D1D9',
+}
+
+/** `one:QuickStyleDef/@index`，与下方 QUICK_STYLE_DEFS 的顺序一一对应。 */
+export const QS = {
+  title: 0,
+  p: 1,
+  h1: 2,
+  h2: 3,
+  ul: 4,
+  ol: 5,
+  task: 6,
+  quote: 7,
+  code: 8,
+  thead: 9,
+  oddRow: 10,
+  evenRow: 11,
+  math: 12,
+} as const
+
+export interface BuildOptions {
+  theme?: OneMarkTheme
+  /**
+   * 为每个对象附带 `objectID` 的来源。默认不带（新页面）。
+   * - 新页面自带 ID 会被 `UpdatePageContent` 拒绝（0x8004200E）；省略时 OneNote 自行补全 ID、作者与时间戳。
+   * - 已有页面不带 ID 写入是追加而不是替换；原地更新应传入 `createSyncPlan()` 生成的计划：
+   *   按 `omk-source` 精确匹配/邻接改写复用 ID，新插入对象不带 ID，已删除对象的 ID 不再出现。
+   */
+  objectIds?: ObjectIdSource
+}
+
+/** 页面级样式表：OneMark 把主题里解析出的 CSS 规则存成这些 `one:Meta`。 */
+const PAGE_STYLE_META: Array<[string, string]> = [
+  ['[omk-style-inline].omk .math-inline', 'color:automatic;font-size:11pt;background:none'],
+  ['[omk-style-table].omk pre', 'block-background:#0d1117;spaceBetween:16.5;spaceAfter:8.8;spaceBefore:8.8'],
+  ['[omk-style-table].omk blockquote', 'block-background:#e2f5fe;spaceBetween:16.5;spaceAfter:8.8;spaceBefore:8.8'],
+  ['[omk-style-inline].omk ol', 'fontSize:11;fontColor:automatic;font:Calibri'],
+  ['[omk-style-inline].omk ul', 'fontSize:11;fontColor:automatic'],
+  ['[omk-style-inline].omk a', ''],
+  ['[omk-style-inline].omk code[before][after]', "font-family:'Consolas';color:#c7254e;font-size:9.9pt;background:#f9f2f4"],
+  ['[omk-style-inline].omk em', 'font-style:italic'],
+  ['[omk-style-inline].omk strong', 'font-weight:bold'],
+]
+
+const QUICK_STYLE_DEFS: Array<[string, string, string, string, string, boolean?]> = [
+  ['PageTitle', 'automatic', 'Calibri', '20.0', '0.0'],
+  ['p', 'automatic', 'Calibri', '11.0', '0.200000002980232'],
+  ['h1', 'automatic', 'Calibri', '22.0', '0.400000005960464', true],
+  ['h2', 'automatic', 'Calibri', '19.0', '0.400000005960464', true],
+  ['ul > p', 'automatic', 'Calibri', '11.0', '0.200000002980232'],
+  ['ol > p', 'automatic', 'Calibri', '11.0', '0.200000002980232'],
+  ['ul > .task-list-item > p', 'automatic', 'Calibri', '11.0', '0.217391297221184'],
+  ['blockquote > p', 'automatic', 'Calibri', '11.0', '0.200000002980232'],
+  ['pre > span', '#C9D1D9', 'Consolas', '11.0', '0.0'],
+  ['thead > p', 'automatic', 'Calibri', '11.0', '0.200000002980232', true],
+  ['tr:nth-child(odd) > p', 'automatic', 'Calibri', '11.0', '0.200000002980232'],
+  ['tr:nth-child(even) > p', 'automatic', 'Calibri', '11.0', '0.200000002980232'],
+  ['.math-block', 'automatic', 'Calibri', '11.0', '0.319999992847443'],
+]
+
+/** 按规范索引（QS.*）排列的快速样式名；写入已存在页面时需按名称解析页面实际索引。 */
+export const QUICK_STYLE_NAMES: readonly string[] = QUICK_STYLE_DEFS.map(([name]) => name)
+
+/** 规范索引对应快速样式的属性（不含 index），用于给已存在页面补回缺失的样式定义。 */
+export function quickStyleDefAttributes(canonicalIndex: number): Record<string, string> | null {
+  const entry = QUICK_STYLE_DEFS[canonicalIndex]
+  if (!entry) return null
+  const [name, fontColor, font, fontSize, spacing, bold] = entry
+  const attributes: Record<string, string> = {
+    name,
+    fontColor,
+    highlightColor: 'automatic',
+    font,
+    fontSize,
+    spaceBefore: spacing,
+    spaceAfter: spacing,
+  }
+  if (bold) attributes.bold = 'true'
+  return attributes
+}
+
+export function escapeXmlAttribute(value: string): string {
+  // 换行/制表符必须用字符引用，否则 XML 解析器会把它们规范化成普通空格（多行 Mermaid 源码会丢失）
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/\r/g, '&#xD;')
+    .replace(/\n/g, '&#xA;')
+    .replace(/\t/g, '&#x9;')
+}
+
+/** `<one:T>` 的内容放在 CDATA 里；内容中的 `]]>` 需要拆成两段。 */
+export function cdata(content: string): string {
+  return `<![CDATA[${content.replace(/]]>/g, ']]]]><![CDATA[>')}]]>`
+}
+
+interface ObjectIds {
+  next(source?: string, anchor?: { role: StructureRole; source: string }): string | null
+}
+
+/**
+ * `objectID` 的来源。
+ * - `ObjectIdPlan`：`omk-source → objectID` 的精确/邻接匹配结果 + 结构锚点匹配 + 无源码对象的 ID 池；
+ * - `string[]`：旧接口，按文档顺序依次取用（兼容早期调用）。
+ * 自造的 ID 会被 OneNote 拒绝，因此不提供生成随机 ID 的选项。
+ */
+export interface ObjectIdPlan {
+  /** 只能按文档顺序匹配的对象（Title 的 OE、Outline 等） */
+  structural: string[]
+  /** 每个 omk-source 对应的 objectID 队列（同源码重复出现时按序取用） */
+  bySource: Map<string, string[]>
+  /** 无源码结构对象（代码/引用外层、Table、Row、Cell、Image）的 objectID 队列 */
+  byAnchor: Map<string, string[]>
+}
+
+export type ObjectIdSource = ObjectIdPlan | string[]
+
+function createObjectIds(source: ObjectIdSource | undefined): ObjectIds {
+  const planMode = source !== undefined && !Array.isArray(source)
+  const plan = Array.isArray(source)
+    ? { structural: source, bySource: new Map<string, string[]>(), byAnchor: new Map<string, string[]>() }
+    : source
+  const structural = [...(plan?.structural ?? [])]
+  const bySource = new Map(plan?.bySource ?? [])
+  const byAnchor = new Map(plan?.byAnchor ?? [])
+  const anchorCounts = new Map<string, number>()
+  let index = 0
+  return {
+    next(omkSource?: string, anchor?: { role: StructureRole; source: string }) {
+      if (omkSource !== undefined) {
+        const queue = bySource.get(omkSource)
+        if (queue?.length) return queue.shift() ?? null
+        // 计划模式下未匹配到源码的对象是新插入的，绝不能拿结构对象的 ID 顶替
+        if (planMode) return null
+      }
+      if (anchor) {
+        const base = `${anchor.role}\u0000${anchor.source}`
+        const occurrence = anchorCounts.get(base) ?? 0
+        anchorCounts.set(base, occurrence + 1)
+        const queue = byAnchor.get(structureAnchor(anchor.role, anchor.source, occurrence))
+        if (queue?.length) return queue.shift() ?? null
+        // 计划模式下未命中的结构对象是新块，交给 OneNote 分配 ID
+        if (planMode) return null
+      }
+      return structural[index++] ?? null
+    },
+  }
+}
+
+/** 按文档顺序收集页面 XML 中出现的全部 `objectID`。 */
+export function collectObjectIds(xml: string): string[] {
+  return [...xml.matchAll(/\bobjectID="([^"]*)"/g)].map((match) => match[1] as string)
+}
+
+function meta(name: string, content: string): string {
+  return `<one:Meta name="${escapeXmlAttribute(name)}" content="${escapeXmlAttribute(content)}"/>`
+}
+
+function textRun(html: string): string {
+  return html ? `<one:T>${cdata(html)}</one:T>` : ''
+}
+
+function objectAttrs(ids: ObjectIds, omkSource?: string, anchor?: { role: StructureRole; source: string }): string {
+  const id = ids.next(omkSource, anchor)
+  return id ? ` objectID="${id}"` : ''
+}
+
+function simpleObject(ids: ObjectIds, quickStyle: number, attributes: string, inner: string, omkSource?: string): string {
+  return `<one:OE${objectAttrs(ids, omkSource)} alignment="left" spaceBefore="5.5" spaceAfter="5.5" spaceBetween="16.0" quickStyleIndex="${quickStyle}"${attributes}>${inner}</one:OE>`
+}
+
+function textContent(source: string, html: string): string {
+  return meta('omk-source', source) + textRun(html)
+}
+
+// 渲染尚未完成时的占位图（1x1 透明 PNG），保证 XML 始终是合法的图片对象
+const TRANSPARENT_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg=='
+
+/** `one:Image`：Mermaid 的位图数据放在 `one:Data` 中，源码与类型由外层 OE 的 Meta 保存。 */
+function imageXml(image: MermaidImage | null, ids: ObjectIds, source: string): string {
+  const attrs = objectAttrs(ids, undefined, { role: 'Image', source })
+  const format = image?.format ?? 'png'
+  const data = image?.data || TRANSPARENT_PNG
+  const width = image?.width || 1
+  const height = image?.height || 1
+  return (
+    `<one:Image${attrs} format="${format}">` +
+    `<one:Size width="${width}" height="${height}" isSetByUser="true"/>` +
+    `<one:Data>${data}</one:Data>` +
+    '</one:Image>'
+  )
+}
+
+/**
+ * 代码块与引用块共用的“无边框单格表格”容器。
+ * `children` 延迟求值，保证 Table、Row、Cell 的 objectID 先于内部各行分配（与文档顺序一致）。
+ */
+function singleCellTable(ids: ObjectIds, shadingColor: string, layoutAfter: string, source: string, children: () => string): string {
+  const table = objectAttrs(ids, undefined, { role: 'Table', source })
+  const row = objectAttrs(ids, undefined, { role: 'Row', source })
+  const cell = objectAttrs(ids, undefined, { role: 'Cell', source })
+  return (
+    `<one:Table${table} bordersVisible="false" hasHeaderRow="false">` +
+    `<one:Columns><one:Column index="0" width="534.0" isLocked="true"/></one:Columns>` +
+    `<one:Row${row}><one:Cell${cell} shadingColor="${shadingColor}">` +
+    `<one:OEChildren><one:ChildOELayout spaceAfter="${layoutAfter}" listSpacing="5.0"/>${children()}</one:OEChildren>` +
+    `</one:Cell></one:Row></one:Table>`
+  )
+}
+
+const HEADING_SPACING: Record<number, { before: string; between: string }> = {
+  1: { before: '17.60000038146973', between: '22.0' },
+  2: { before: '15.39999961853027', between: '19.0' },
+  3: { before: '12.100000381469727', between: '16.5' },
+  4: { before: '10.399999618530273', between: '14.0' },
+  5: { before: '8.800000190734863', between: '12.0' },
+  6: { before: '8.800000190734863', between: '11.0' },
+}
+
+function headingXml(opts: BuildOptions, ids: ObjectIds, node: Extract<MdNode, { kind: 'heading' }>): string {
+  const theme = opts.theme ?? DEFAULT_THEME
+  const level = Math.min(6, Math.max(1, node.level))
+  const size = theme.headingSizes[level] ?? theme.headingSizes[6] ?? '11.0pt'
+  // OneNote 的快速样式只内置了 h1/h2；h3-h6 沿用正文快速样式，用内联样式区分字号并加粗
+  const quickStyle = level === 1 ? QS.h1 : level === 2 ? QS.h2 : QS.p
+  const attributes = ` style="${escapeXmlAttribute(`font-family:${theme.fontFamily};\nfont-size:${size}`)}"`
+  const spacing = HEADING_SPACING[level] ?? HEADING_SPACING[6]
+  const html = `<span style='font-weight:bold'>${node.html}</span>`
+  const own = objectAttrs(ids, node.source)
+  const children = node.children.length ? `<one:OEChildren>${nodesXml(node.children, opts, ids)}</one:OEChildren>` : ''
+  return (
+    `<one:OE${own} alignment="left" spaceBefore="${spacing.before}" spaceAfter="${spacing.before}" spaceBetween="${spacing.between}" quickStyleIndex="${quickStyle}"${attributes}>` +
+    meta('omk-source', node.source) +
+    meta('omk-type', `heading-h${level}`) +
+    textRun(html) +
+    children +
+    '</one:OE>'
+  )
+}
+
+function listItemXml(opts: BuildOptions, ids: ObjectIds, item: ListItem, ordered: boolean): string {
+  const theme = opts.theme ?? DEFAULT_THEME
+  const style = ` style="${escapeXmlAttribute(theme.bodyStyle)}"`
+  const isTask = item.task !== undefined
+  // sample 中的元素顺序：任务项为 Tag, Meta, T；普通列表项为 Meta, List, T
+  // 任务项保留 one:Tag；若任务位于有序列表则额外写 one:List/Number，便于还原标记类型
+  const tag = isTask
+    ? `<one:Tag index="0" completed="${item.task?.done ?? false}" disabled="false" creationDate="${new Date().toISOString()}"/>`
+    : ''
+  const list = ordered
+    ? '<one:List><one:Number numberSequence="0" numberFormat="##." fontSize="11.0" font="Calibri" text="1."/></one:List>'
+    : isTask
+      ? ''
+      : '<one:List><one:Bullet bullet="2" fontSize="11.0"/></one:List>'
+  const metaXml = meta('omk-source', item.source)
+  const own = objectAttrs(ids, item.source)
+  const children = item.children.length
+    ? `<one:OEChildren><one:ChildOELayout listSpacing="5.0" listAlignment="left"/>${item.children.map((child) => listItemXml(opts, ids, child, child.ordered ?? ordered)).join('')}</one:OEChildren>`
+    : ''
+  // 顺序必须是 Meta 先于 List/T：OneNote 2013 schema 不接受 List 之后的 Meta。
+  const inner = isTask ? tag + metaXml + list + textRun(item.html) : metaXml + list + textRun(item.html)
+  return `<one:OE${own} alignment="left" spaceBefore="5.5" spaceAfter="5.5" spaceBetween="16.0" quickStyleIndex="${isTask ? QS.task : ordered ? QS.ol : QS.ul}"${style}>${inner + children}</one:OE>`
+}
+
+/** 结构块锚点：块内第一个 omk-source；引用块没有段落时取子块的第一个源码。 */
+function anchorSource(node: MdNode): string {
+  const [first] = sourcesFromNodes([node])
+  if (first !== undefined) return first
+  if (node.kind === 'blockquote') return sourcesFromNodes(node.children)[0] ?? ''
+  return ''
+}
+
+function nodesXml(nodes: MdNode[], opts: BuildOptions, ids: ObjectIds): string {
+  const theme = opts.theme ?? DEFAULT_THEME
+  return nodes
+    .map((node): string => {
+      switch (node.kind) {
+        case 'paragraph':
+          return simpleObject(ids, QS.p, '', textContent(node.source, node.html), node.source)
+        case 'heading':
+          return headingXml(opts, ids, node)
+        case 'code': {
+          const source = anchorSource(node)
+          const own = objectAttrs(ids, undefined, { role: 'code', source })
+          const table = singleCellTable(ids, theme.codeBackground, '1280.0', source, () =>
+            node.lines
+              .map((line) => `<one:OE${objectAttrs(ids, line.source)} alignment="left" spaceBetween="16.0" quickStyleIndex="${QS.code}">${textContent(line.source, line.html || `<span style="color:${theme.codeTextColor}"></span>`)}</one:OE>`)
+              .join(''),
+          )
+          return `<one:OE${own} alignment="left" spaceBefore="8.8" spaceAfter="8.8">${meta('omk-type', `code-${node.lang}`)}${table}</one:OE>`
+        }
+        case 'blockquote': {
+          const source = anchorSource(node)
+          const own = objectAttrs(ids, undefined, { role: 'blockquote', source })
+          const table = singleCellTable(ids, theme.quoteBackground, '12.0', source, () =>
+            node.paragraphs.map((p) => simpleObject(ids, QS.quote, '', textContent(p.source, p.html), p.source)).join('') +
+            nodesXml(node.children, opts, ids),
+          )
+          return `<one:OE${own} alignment="left" spaceBefore="8.8" spaceAfter="8.8">${meta('omk-type', 'blockquote')}${table}</one:OE>`
+        }
+        case 'list':
+          return node.items.map((item) => listItemXml(opts, ids, item, node.ordered)).join('')
+        case 'table': {
+          const columns = Math.max(1, ...node.rows.map((row) => row.length))
+          const colXml = Array.from({ length: columns }, (_, index) => `<one:Column index="${index}" width="120.0"/>`).join('')
+          const source = anchorSource(node)
+          const own = objectAttrs(ids, undefined, { role: 'table', source })
+          const tableAttrs = objectAttrs(ids, undefined, { role: 'Table', source })
+          const rows = node.rows
+            .map((row, rowIndex) => {
+              const rowSource = row[0]?.source ?? ''
+              const rowAttrs = objectAttrs(ids, undefined, { role: 'Row', source: rowSource })
+              const cells = row
+                .map((cell) => {
+                  const cellAttrs = objectAttrs(ids, undefined, { role: 'Cell', source: cell.source })
+                  const bodyStyle = rowIndex === 0 ? '' : ` style="${escapeXmlAttribute(theme.bodyStyle)}"`
+                  const quickStyle = rowIndex === 0 ? QS.thead : rowIndex % 2 === 1 ? QS.oddRow : QS.evenRow
+                  const content = simpleObject(ids, quickStyle, bodyStyle, textContent(cell.source, cell.html), cell.source)
+                  return `<one:Cell${cellAttrs}><one:OEChildren>${content}</one:OEChildren></one:Cell>`
+                })
+                .join('')
+              return `<one:Row${rowAttrs}>${cells}</one:Row>`
+            })
+            .join('')
+          return `<one:OE${own} alignment="left" spaceBefore="8.8" spaceAfter="8.8"><one:Table${tableAttrs} bordersVisible="true" hasHeaderRow="false"><one:Columns>${colXml}</one:Columns>${rows}</one:Table></one:OE>`
+        }
+        case 'math':
+          if (!node.display) return ''
+          return (
+            `<one:OE${objectAttrs(ids, node.source)} alignment="center" spaceBefore="8.8" spaceAfter="8.8" spaceBetween="16.0" quickStyleIndex="${QS.math}">` +
+            meta('omk-source', node.source) +
+            meta('omk-type', 'latex') +
+            textRun(node.html) +
+            '</one:OE>'
+          )
+        case 'mermaid':
+          return (
+            `<one:OE${objectAttrs(ids, node.source)} alignment="center" spaceBefore="8.8" spaceAfter="8.8" quickStyleIndex="${QS.math}">` +
+            meta('omk-source', node.source) +
+            meta('omk-type', 'mermaid') +
+            imageXml(node.image, ids, node.source) +
+            '</one:OE>'
+          )
+      }
+    })
+    .join('')
+}
+
+/**
+ * 生成 `<one:OEChildren>` 的内容（不含外层 OEChildren 元素）。
+ * 传入 `objectIds` 时，它应当只包含这个大纲内部各对象按文档顺序排列的 ID。
+ */
+export function buildOutlineChildrenXml(nodes: MdNode[], options: BuildOptions = {}): string {
+  return nodesXml(nodes, options, createObjectIds(options.objectIds))
+}
+
+function pageStylesXml(): string {
+  return (
+    '<one:TagDef index="0" type="99" symbol="3" fontColor="automatic" highlightColor="none" name="To Do"/>' +
+    QUICK_STYLE_DEFS.map(
+      ([name, color, font, size, spacing, bold], index) =>
+        `<one:QuickStyleDef index="${index}" name="${escapeXmlAttribute(name)}" fontColor="${color}" highlightColor="automatic" font="${font}" fontSize="${size}"${bold ? ' bold="true"' : ''} spaceBefore="${spacing}" spaceAfter="${spacing}"/>`,
+    ).join('') +
+    PAGE_STYLE_META.map(([name, content]) => meta(name, content)).join('') +
+    meta('omk-schema', '2') +
+    meta('omk-font', '{&quot;fontSize&quot;:&quot;11pt&quot;,&quot;color&quot;:&quot;automatic&quot;,&quot;lang&quot;:&quot;&quot;,&quot;font&quot;:&quot;Calibri&quot;}') +
+    meta('omk-theme', 'default')
+  )
+}
+
+export interface PageXmlOptions extends BuildOptions {
+  pageId: string
+  name: string
+  lang?: string
+}
+
+/**
+ * 生成完整的 OneNote 页面 XML，可直接作为 `UpdatePageContent` 的输入。
+ * `pageId` 必须是目标页面的 ID；对新建页面应使用 `CreateNewPage` 返回的 ID。
+ * 已验证：省略 objectID、author、时间戳的页面可以被 OneNote 接受，读回时由它补全。
+ */
+export function buildPageXml(nodes: MdNode[], options: PageXmlOptions): string {
+  const ids = createObjectIds(options.objectIds)
+  const name = escapeXmlAttribute(options.name)
+  const lang = escapeXmlAttribute(options.lang ?? 'zh-CN')
+  // 按文档顺序分配 objectID：标题 → 大纲 → 正文
+  const titleAttrs = objectAttrs(ids)
+  const outlineAttrs = objectAttrs(ids)
+  const body = nodesXml(nodes, options, ids)
+  return (
+    `<?xml version="1.0"?>` +
+    `<one:Page xmlns:one="${ONE_NAMESPACE}" ID="${escapeXmlAttribute(options.pageId)}" name="${name}" lang="${lang}">` +
+    pageStylesXml() +
+    `<one:Title lang="${lang}"><one:OE${titleAttrs} alignment="left" quickStyleIndex="${QS.title}">${textRun(options.name)}</one:OE></one:Title>` +
+    `<one:Outline${outlineAttrs}>` +
+    `<one:Position x="36.0" y="122.400001525879" z="0"/><one:Size width="540.0" height="714.166259765625" isSetByUser="true"/>` +
+    meta('onemark', 'render') +
+    '<one:Indents><one:Indent level="1" indent="22.0"/><one:Indent level="2" indent="22.0"/><one:Indent level="3" indent="22.0"/><one:Indent level="4" indent="22.0"/></one:Indents>' +
+    `<one:OEChildren><one:ChildOELayout listSpacing="5.0" listAlignment="left"/>${body}</one:OEChildren>` +
+    '</one:Outline></one:Page>'
+  )
+}

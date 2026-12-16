@@ -1,0 +1,387 @@
+/**
+ * OneNote 内原地转换（无独立窗口）的纯 XML 往返测试（不进入打包产物）。
+ *   npx tsx scripts/inplace-test.ts
+ */
+import assert from 'node:assert/strict'
+import { JSDOM } from 'jsdom'
+import { runInPlaceConversion } from '../src/core/inPlace'
+import { parseOneNotePage } from '../src/core/xmlParser'
+import { markdownToNodes } from '../src/core/markdown'
+import { buildPageXml } from '../src/core/xmlBuilder'
+
+const dom = new JSDOM('')
+// 浏览器里 XMLSerializer 挂在 window 上；DOMParser 生成的文档没有 defaultView，Node 测试需要补全局构造器
+;(globalThis as unknown as { XMLSerializer: unknown }).XMLSerializer = dom.window.XMLSerializer
+const parse = (xml: string): Document => new dom.window.DOMParser().parseFromString(xml, 'application/xml') as unknown as Document
+const ONE = 'http://schemas.microsoft.com/office/onenote/2013/onenote'
+const pageId = '{11111111-1111-4111-8111-111111111111}{1}{B0}'
+const pageName = '转换测试页'
+const STAMP = '2026-12-16T08:00:00.000Z'
+
+const source = ['# 标题', '', '段落 **加粗** 与 `代码`', '', '- 列表一', '- 列表二'].join('\n')
+
+function sourceOes(lines: string[]): string {
+  return lines
+    .map(
+      (line, index) =>
+        `<one:OE objectID="{11111111-1111-4111-8111-111111111111}{${10 + index}}{B0}" alignment="left" quickStyleIndex="1"><one:T><![CDATA[${line}]]></one:T></one:OE>`,
+    )
+    .join('')
+}
+
+function plainPageXml(lines: string[]): string {
+  return (
+    `<?xml version="1.0"?><one:Page xmlns:one="${ONE}" ID="${pageId}" name="${pageName}" lastModifiedTime="${STAMP}">` +
+    `<one:Title><one:OE objectID="{11111111-1111-4111-8111-111111111111}{1}{B0}" alignment="left" quickStyleIndex="0"><one:T><![CDATA[${pageName}]]></one:T></one:OE></one:Title>` +
+    `<one:Outline objectID="{11111111-1111-4111-8111-111111111111}{2}{B0}"><one:OEChildren><one:ChildOELayout listSpacing="5.0" listAlignment="left"/>` +
+    sourceOes(lines) +
+    '</one:OEChildren></one:Outline></one:Page>'
+  )
+}
+
+/** 模拟 OneNote 读回：给没有 objectID 的对象补 ID，并把纯文本 T 改写成 span HTML。 */
+function simulateReadback(xml: string): string {
+  let counter = 100 + (xml.match(/\bobjectID="/g)?.length ?? 0)
+  const withIds = xml.replace(/<one:(OE|Outline|Table|Row|Cell|Image)\b([^>]*?)(\/?)>/g, (match, tag: string, attrs: string, slash: string) => {
+    if (/\bobjectID=/.test(attrs)) return match
+    return `<one:${tag}${attrs} objectID="{11111111-1111-4111-8111-111111111111}{${counter++}}{B0}"${slash}>`
+  })
+  return withIds.replace(/<!\[CDATA\[([^\]]*)\]\]>/g, (_match, text: string) => {
+    if (!text || text.includes('<span')) return _match
+    return `<![CDATA[<span style='font-family:Calibri'>${text}</span>]]>`
+  })
+}
+
+function selectionFromPage(pageXml: string, objectIds: string[]): string {
+  const doc = parse(pageXml)
+  const page = doc.documentElement
+  const outline = Array.from(page.getElementsByTagNameNS(ONE, 'Outline')).find((el) => !isInsideTitle(el))!
+  const children = Array.from(outline.getElementsByTagNameNS(ONE, 'OEChildren'))[0]!
+  const selected: Element[] = []
+  for (const oe of Array.from(children.children)) {
+    if (oe.localName === 'OE' && objectIds.includes(oe.getAttribute('objectID') ?? '')) selected.push(oe.cloneNode(true) as Element)
+  }
+  assert.ok(selected.length > 0, '测试前提失败：选区没有匹配到任何 OE')
+  return (
+    `<?xml version="1.0"?><one:Page xmlns:one="${ONE}" ID="${pageId}" name="${pageName}" lastModifiedTime="${STAMP}">` +
+    `<one:Outline><one:OEChildren>${selected.map((oe) => new dom.window.XMLSerializer().serializeToString(oe)).join('')}</one:OEChildren></one:Outline></one:Page>`
+  )
+}
+
+function isInsideTitle(element: Element): boolean {
+  let parent = element.parentElement
+  while (parent) {
+    if (parent.localName === 'Title') return true
+    parent = parent.parentElement
+  }
+  return false
+}
+
+function bodyTextLines(xml: string): string[] {
+  const doc = parse(xml)
+  const outline = Array.from(doc.documentElement.getElementsByTagNameNS(ONE, 'Outline')).find((el) => !isInsideTitle(el))!
+  const children = Array.from(outline.getElementsByTagNameNS(ONE, 'OEChildren'))[0]!
+  return Array.from(children.children)
+    .filter((child) => child.localName === 'OE')
+    .map((oe) => {
+      const t = Array.from(oe.children).find((child) => child.localName === 'T')
+      return (t?.textContent ?? '').replace(/<[^>]*>/g, '')
+    })
+}
+
+const lines = source.split('\n')
+
+// 1) 整页源码 → 渲染内容 → 模拟读回 → 还原源码
+const renderAll = await runInPlaceConversion({ action: 'renderAll', pageXml: plainPageXml(lines) }, parse)
+assert.equal(renderAll.changed, true)
+assert.ok(renderAll.xml.includes('omk-source'), 'renderAll 没有写入 omk-source')
+const restored1 = parseOneNotePage(renderAll.xml, parse).markdown
+assert.equal(restored1, source, 'renderAll 的渲染内容无法还原为原始 Markdown')
+const readback = simulateReadback(renderAll.xml)
+assert.equal(parseOneNotePage(readback, parse).markdown, source, '模拟 OneNote 读回后无法还原源码')
+
+const restoreAll = await runInPlaceConversion({ action: 'restoreAll', pageXml: readback }, parse)
+assert.equal(restoreAll.changed, true)
+assert.ok(!restoreAll.xml.includes('omk-source'), 'restoreAll 后仍残留 omk-source')
+assert.deepEqual(bodyTextLines(restoreAll.xml), lines, 'restoreAll 还原的源码行与原文不一致')
+assert.equal(parse(restoreAll.xml).documentElement.getAttribute('ID'), pageId, 'restoreAll 丢失了页面 ID')
+// 还原后再全部转换仍能得到相同的 Markdown
+const renderAgain = await runInPlaceConversion({ action: 'renderAll', pageXml: restoreAll.xml }, parse)
+assert.equal(parseOneNotePage(renderAgain.xml, parse).markdown, source, '还原源码后再次转换的 Markdown 不一致')
+console.log('整页：源码 → 渲染 → 还原 → 再渲染 往返通过')
+
+// 2) 选区转换：选中「段落 **加粗** 与 `代码`」及其后两条列表项
+const selectedIds = [
+  '{11111111-1111-4111-8111-111111111111}{12}{B0}',
+  '{11111111-1111-4111-8111-111111111111}{13}{B0}',
+  '{11111111-1111-4111-8111-111111111111}{14}{B0}',
+  '{11111111-1111-4111-8111-111111111111}{15}{B0}',
+]
+const selectionXml = selectionFromPage(plainPageXml(lines), selectedIds)
+const renderSel = await runInPlaceConversion(
+  { action: 'renderSelection', pageXml: plainPageXml(lines), selectionXml },
+  parse,
+)
+const renderedDoc = parse(renderSel.xml)
+assert.equal(
+  parseOneNotePage(renderSel.xml, parse).markdown,
+  '段落 **加粗** 与 `代码`\n\n- 列表一\n- 列表二',
+  '选区转换后的渲染内容无法还原为选中部分的 Markdown',
+)
+// 未选中的源码行仍在页面里，整页转换应能识别混合状态并得到完整 Markdown
+const renderAllFromMixed = await runInPlaceConversion({ action: 'renderAll', pageXml: renderSel.xml }, parse)
+assert.equal(parseOneNotePage(renderAllFromMixed.xml, parse).markdown, source, '混合状态整页转换后 Markdown 不一致')
+// 标题与空行（未选中）仍是源码，选中的内容已带 omk-source
+const renderedOutline = Array.from(renderedDoc.documentElement.getElementsByTagNameNS(ONE, 'Outline')).find((el) => !isInsideTitle(el))!
+const topOes = Array.from(renderedOutline.getElementsByTagNameNS(ONE, 'OEChildren')[0].children).filter((child) => child.localName === 'OE')
+assert.equal(topOes[0].getAttribute('objectID'), '{11111111-1111-4111-8111-111111111111}{10}{B0}', '未选中的首行不应被改动')
+assert.ok(topOes.some((oe) => oe.getElementsByTagNameNS(ONE, 'Meta').length > 0), '选中的内容没有生成渲染节点')
+
+const renderSelReadback = simulateReadback(renderSel.xml)
+const renderedSelIds = Array.from(parse(renderSelReadback).documentElement.getElementsByTagNameNS(ONE, 'OE'))
+  .filter((oe) => !isInsideTitle(oe) && Array.from(oe.children).some((child) => child.localName === 'Meta' && child.getAttribute('name') === 'omk-source'))
+  .map((oe) => oe.getAttribute('objectID') ?? '')
+assert.equal(renderedSelIds.length, 3, '选区转换后应生成 3 个带源码的 OE（段落 + 2 个列表项）')
+const restoreSelSelection = selectionFromPage(renderSelReadback, renderedSelIds)
+const restoreSel = await runInPlaceConversion(
+  { action: 'restoreSelection', pageXml: renderSelReadback, selectionXml: restoreSelSelection },
+  parse,
+)
+assert.deepEqual(bodyTextLines(restoreSel.xml), lines, '选区还原后源码行与原文不一致')
+const renderAfterRestoreSel = await runInPlaceConversion({ action: 'renderAll', pageXml: restoreSel.xml }, parse)
+assert.equal(parseOneNotePage(renderAfterRestoreSel.xml, parse).markdown, source, '选区还原后再次整页转换的 Markdown 不一致')
+console.log('选区：源码 → 选区转换 → 选区还原 往返通过')
+
+// 3) 混合状态（部分已渲染）下整页还原
+const mixedRestore = await runInPlaceConversion({ action: 'restoreAll', pageXml: renderSelReadback }, parse)
+assert.deepEqual(bodyTextLines(mixedRestore.xml), lines, '混合状态下整页还原源码行不一致')
+const renderAfterMixed = await runInPlaceConversion({ action: 'renderAll', pageXml: mixedRestore.xml }, parse)
+assert.equal(parseOneNotePage(renderAfterMixed.xml, parse).markdown, source, '混合状态下整页还原后再次转换的 Markdown 不一致')
+console.log('混合状态：部分渲染后整页还原通过')
+
+// 4) 空选区 / 已是源码时还原应给出中文错误
+await assert.rejects(
+  () => runInPlaceConversion({ action: 'restoreAll', pageXml: plainPageXml(lines) }, parse),
+  /已经是源码状态/,
+)
+await assert.rejects(
+  () => runInPlaceConversion({ action: 'renderSelection', pageXml: plainPageXml(lines) }, parse),
+  /请先在 OneNote 中选中/,
+)
+console.log('边界错误提示通过')
+
+// 5) 全量构建的页面（由 markdownToNodes/buildPageXml 生成）也可还原
+const nodes = await markdownToNodes('# 标题\n\n段落 **加粗**')
+const built = buildPageXml(nodes, { pageId, name: pageName })
+const builtRestore = await runInPlaceConversion({ action: 'restoreAll', pageXml: simulateReadback(built) }, parse)
+const builtRerender = await runInPlaceConversion({ action: 'renderAll', pageXml: builtRestore.xml }, parse)
+assert.equal(parseOneNotePage(builtRerender.xml, parse).markdown, '# 标题\n\n段落 **加粗**')
+console.log('buildPageXml 页面还原通过')
+
+// 6) 真实 OneNote piSelection 形态：整页 XML + selected="none|partial|all" 选区标记
+function markupSelectionFromPage(pageXml: string, objectIds: string[]): string {
+  const doc = parse(pageXml)
+  const all = Array.from(doc.getElementsByTagName('*'))
+  const selectedOes = all.filter(
+    (el) => el.localName === 'OE' && !isInsideTitle(el) && objectIds.includes(el.getAttribute('objectID') ?? ''),
+  )
+  assert.ok(selectedOes.length > 0, '测试前提失败：选区没有匹配到任何 OE')
+  const contains = (ancestor: Element, element: Element): boolean => ancestor === element || ancestor.contains(element)
+  for (const el of all) {
+    let selected = 'none'
+    if (!isInsideTitle(el)) {
+      if (selectedOes.some((oe) => contains(oe, el))) selected = 'all'
+      else if (selectedOes.some((oe) => contains(el, oe))) selected = 'partial'
+    }
+    el.setAttribute('selected', selected)
+  }
+  return new dom.window.XMLSerializer().serializeToString(doc)
+}
+
+const markupSelection = markupSelectionFromPage(plainPageXml(lines), selectedIds)
+const renderSelMarkup = await runInPlaceConversion(
+  { action: 'renderSelection', pageXml: plainPageXml(lines), selectionXml: markupSelection },
+  parse,
+)
+assert.equal(
+  parseOneNotePage(renderSelMarkup.xml, parse).markdown,
+  '段落 **加粗** 与 `代码`\n\n- 列表一\n- 列表二',
+  '带选区标记的整页 XML 无法正确提取选中部分',
+)
+const markupRestoreSelection = markupSelectionFromPage(renderSelReadback, renderedSelIds)
+const restoreSelMarkup = await runInPlaceConversion(
+  { action: 'restoreSelection', pageXml: renderSelReadback, selectionXml: markupRestoreSelection },
+  parse,
+)
+assert.deepEqual(bodyTextLines(restoreSelMarkup.xml), lines, '带选区标记的选区还原后源码行与原文不一致')
+
+// 7) 段落内局部文字选区：OneNote 在选区边界拆分 T run，只有选中 run 标记为 all
+function partialMarkupSelection(pageXml: string, objectId: string, before: string, selected: string, after: string): string {
+  const doc = parse(pageXml)
+  for (const el of Array.from(doc.getElementsByTagName('*'))) el.setAttribute('selected', 'none')
+  const oe = Array.from(doc.getElementsByTagNameNS(ONE, 'OE')).find((el) => el.getAttribute('objectID') === objectId)
+  assert.ok(oe, '测试前提失败：没有找到局部选区所在 OE')
+  for (const t of Array.from(oe.children).filter((child) => child.localName === 'T')) oe.removeChild(t)
+  const makeRun = (text: string, state: string): Element => {
+    const t = doc.createElementNS(ONE, 'one:T')
+    t.setAttribute('selected', state)
+    t.appendChild(doc.createCDATASection(text))
+    return t
+  }
+  oe.appendChild(makeRun(before, 'none'))
+  oe.appendChild(makeRun(selected, 'all'))
+  oe.appendChild(makeRun(after, 'none'))
+  oe.setAttribute('selected', 'partial')
+  let parent = oe.parentElement
+  while (parent) {
+    parent.setAttribute('selected', 'partial')
+    parent = parent.parentElement
+  }
+  return new dom.window.XMLSerializer().serializeToString(doc)
+}
+
+const partialPage = plainPageXml(['前缀**加粗**后缀'])
+const partialSelection = partialMarkupSelection(
+  partialPage,
+  '{11111111-1111-4111-8111-111111111111}{10}{B0}',
+  '前缀',
+  '**加粗**',
+  '后缀',
+)
+const renderSelPartial = await runInPlaceConversion(
+  { action: 'renderSelection', pageXml: partialPage, selectionXml: partialSelection },
+  parse,
+)
+const partialLines = bodyTextLines(renderSelPartial.xml)
+assert.deepEqual(partialLines, ['前缀', '加粗', '后缀'], '局部选区应只替换选中文字并保留前后文字')
+assert.ok(renderSelPartial.xml.includes('omk-source'), '局部选区转换没有生成渲染节点')
+
+// 8) 光标停靠（空 T 的 selected="all"）或无选区标记内容时，不应误当成整页选区
+const caretDoc = parse(plainPageXml(lines))
+for (const el of Array.from(caretDoc.getElementsByTagName('*'))) el.setAttribute('selected', 'none')
+const caretOe = Array.from(caretDoc.getElementsByTagNameNS(ONE, 'OE')).find(
+  (el) => el.getAttribute('objectID') === '{11111111-1111-4111-8111-111111111111}{10}{B0}',
+)!
+const caretT = caretDoc.createElementNS(ONE, 'one:T')
+caretT.setAttribute('selected', 'all')
+caretOe.appendChild(caretT)
+await assert.rejects(
+  () =>
+    runInPlaceConversion(
+      { action: 'renderSelection', pageXml: plainPageXml(lines), selectionXml: new dom.window.XMLSerializer().serializeToString(caretDoc) },
+      parse,
+    ),
+  /当前没有选中内容/,
+)
+console.log('真实选区标记（整页/局部/光标停靠）通过')
+
+// 9) 空选区 / 已是源码时还原应给出中文错误
+await assert.rejects(
+  () => runInPlaceConversion({ action: 'restoreSelection', pageXml: plainPageXml(lines), selectionXml: markupSelectionFromPage(plainPageXml(lines), [selectedIds[0]]) }, parse),
+  /选区中没有 Markdown 渲染内容/,
+)
+console.log('选区边界错误提示通过')
+
+// 10) OneNote 读回会把 QuickStyleDef 压缩重排（如 h1 变成 index=1、p 变成 index=2），
+//     写入已存在页面时必须按样式名解析实际索引，还原出的源码行不能被套成 h1 的 22pt。
+function renumberQuickStyles(xml: string, order: string[]): string {
+  const doc = parse(xml)
+  const root = doc.documentElement
+  const defs = Array.from(root.children).filter((child) => child.localName === 'QuickStyleDef')
+  const byName = new Map(defs.map((def) => [def.getAttribute('name') ?? '', def]))
+  const selected = order.map((name) => byName.get(name)).filter((def): def is Element => !!def)
+  const remap = new Map<string, string>()
+  selected.forEach((def, index) => remap.set(def.getAttribute('index') ?? '', String(index)))
+  for (const def of defs) root.removeChild(def)
+  const insertBefore = root.firstChild
+  selected.forEach((def, index) => {
+    def.setAttribute('index', String(index))
+    root.insertBefore(def, insertBefore)
+  })
+  for (const el of Array.from(doc.getElementsByTagName('*'))) {
+    const raw = el.getAttribute('quickStyleIndex')
+    if (raw === null) continue
+    const mapped = remap.get(raw)
+    if (mapped !== undefined) el.setAttribute('quickStyleIndex', mapped)
+  }
+  return new dom.window.XMLSerializer().serializeToString(doc)
+}
+
+const compactPage = renumberQuickStyles(readback, ['PageTitle', 'h1', 'p', 'ul > p'])
+const compactRestore = await runInPlaceConversion({ action: 'restoreAll', pageXml: compactPage }, parse)
+const compactDoc = parse(compactRestore.xml)
+const compactDefs = Array.from(compactDoc.documentElement.children).filter((child) => child.localName === 'QuickStyleDef')
+const pDef = compactDefs.find((def) => def.getAttribute('name') === 'p')
+assert.ok(pDef, '重排后页面缺少 p 快速样式定义')
+const pIndex = pDef.getAttribute('index')
+const restoredSourceOes = Array.from(compactDoc.documentElement.getElementsByTagNameNS(ONE, 'OE')).filter(
+  (oe) => !isInsideTitle(oe),
+)
+for (const oe of restoredSourceOes) {
+  assert.equal(oe.getAttribute('quickStyleIndex'), pIndex, '还原出的源码行没有使用页面实际的 p 样式索引')
+  assert.match(oe.getAttribute('style') ?? '', /font-size:11\.0pt/, '还原出的源码行缺少 11pt 内联字号')
+}
+console.log('重排 QuickStyleDef 后整页还原源码样式正确')
+
+// 在重排页面（h1=1、p=2）上把源码选区重新渲染，生成节点也应使用页面实际索引
+const compactSourcePage = simulateReadback(compactRestore.xml)
+const compactSourceDoc = parse(compactSourcePage)
+const compactSourceIds = Array.from(compactSourceDoc.documentElement.getElementsByTagNameNS(ONE, 'OE'))
+  .filter((oe) => !isInsideTitle(oe))
+  .slice(0, 3)
+  .map((oe) => oe.getAttribute('objectID') ?? '')
+const compactSelection = selectionFromPage(compactSourcePage, compactSourceIds)
+const compactRenderSel = await runInPlaceConversion(
+  { action: 'renderSelection', pageXml: compactSourcePage, selectionXml: compactSelection },
+  parse,
+)
+const compactRenderDoc = parse(compactRenderSel.xml)
+const compactRenderDefs = Array.from(compactRenderDoc.documentElement.children).filter((child) => child.localName === 'QuickStyleDef')
+const nameOfIndex = new Map(compactRenderDefs.map((def) => [def.getAttribute('index'), def.getAttribute('name')]))
+const newRenderedOes = Array.from(compactRenderDoc.documentElement.getElementsByTagNameNS(ONE, 'OE')).filter(
+  (oe) => !isInsideTitle(oe) && Array.from(oe.children).some((child) => child.localName === 'Meta'),
+)
+const headingOe = newRenderedOes.find((oe) =>
+  Array.from(oe.children).some((child) => child.localName === 'Meta' && child.getAttribute('name') === 'omk-type'),
+)
+const paragraphOe = newRenderedOes.find((oe) =>
+  Array.from(oe.children).some((child) => child.localName === 'Meta' && child.getAttribute('name') === 'omk-source' && !child.getAttribute('content')?.startsWith('#')),
+)
+assert.ok(headingOe && paragraphOe, '选区渲染没有生成标题与段落节点')
+assert.equal(nameOfIndex.get(headingOe.getAttribute('quickStyleIndex')), 'h1', '新渲染的标题没有映射到页面实际的 h1 样式')
+assert.equal(nameOfIndex.get(paragraphOe.getAttribute('quickStyleIndex')), 'p', '新渲染的段落没有映射到页面实际的 p 样式')
+console.log('重排 QuickStyleDef 后选区渲染样式索引正确')
+
+// 11) 导入 Markdown 后立即渲染；导出当前页 Markdown
+const importedSource = '# 导入标题\n\n导入段落 **加粗** 与 `代码`\n\n- 导入列表一\n- 导入列表二'
+const importedPage = await runInPlaceConversion(
+  { action: 'importMarkdown', pageXml: plainPageXml(['旧源码行']), markdown: importedSource },
+  parse,
+)
+assert.equal(importedPage.changed, true)
+assert.ok(importedPage.xml.includes('omk-source'), '导入后没有立即生成渲染内容')
+assert.equal(parseOneNotePage(importedPage.xml, parse).markdown, importedSource, '导入渲染结果无法还原为导入的 Markdown')
+assert.equal(parse(importedPage.xml).documentElement.getAttribute('ID'), pageId, '导入丢失页面 ID')
+assert.ok(!importedPage.xml.includes('旧源码行'), '导入没有替换当前页正文')
+const exportedRendered = await runInPlaceConversion({ action: 'exportMarkdown', pageXml: importedPage.xml }, parse)
+assert.equal(exportedRendered.changed, false, '导出不应改动页面')
+assert.equal(exportedRendered.markdown, importedSource, '渲染页面导出的 Markdown 与原文不一致')
+const exportedPlain = await runInPlaceConversion({ action: 'exportMarkdown', pageXml: plainPageXml(lines) }, parse)
+assert.equal(exportedPlain.markdown, source, '源码页面导出的 Markdown 与原文不一致')
+const exportedMixed = await runInPlaceConversion({ action: 'exportMarkdown', pageXml: renderSelReadback }, parse)
+assert.equal(exportedMixed.markdown, source, '混合状态导出的 Markdown 与原文不一致')
+await assert.rejects(
+  () => runInPlaceConversion({ action: 'importMarkdown', pageXml: plainPageXml(lines), markdown: '   ' }, parse),
+  /没有内容/,
+)
+const emptyPageXml =
+  `<?xml version="1.0"?><one:Page xmlns:one="${ONE}" ID="${pageId}" name="${pageName}">` +
+  `<one:Title><one:OE alignment="left" quickStyleIndex="0"><one:T><![CDATA[${pageName}]]></one:T></one:OE></one:Title>` +
+  '<one:Outline><one:OEChildren/></one:Outline></one:Page>'
+await assert.rejects(
+  () => runInPlaceConversion({ action: 'exportMarkdown', pageXml: emptyPageXml }, parse),
+  /没有可导出/,
+)
+console.log('导入 Markdown 立即渲染与导出 Markdown 通过')
+
+console.log('全部原地转换用例通过')

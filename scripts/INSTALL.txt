@@ -1,0 +1,18 @@
+OneMark OneNote COM 加载项安装包
+
+安装
+1. 双击 OneMarkAddIn-Setup.exe（或解压 ZIP 后运行 Install.cmd）。
+2. 安装器会把文件复制到 %LocalAppData%\OneMark\AddIn，并以当前用户身份注册 COM 组件。
+3. 完全退出并重新启动 OneNote。
+4. 文件 → 选项 → 加载项 → 管理：COM 加载项 → 转到，勾选 OneMark。
+5. 功能区出现 OneMark 选项卡后可点“编辑 Markdown”开始使用。
+
+卸载
+1. 运行同一安装包里的 Uninstall.cmd，或执行：
+   powershell -NoProfile -ExecutionPolicy Bypass -File "%LocalAppData%\OneMark\AddIn\scripts\uninstall-addin.ps1"
+2. 重启 OneNote。
+
+说明
+- 仅支持 64 位 OneNote；安装前会检查 OneNote 与 comhost.dll 位数。
+- 注册表写入 HKCU，不需要管理员权限。
+- WebView2 缓存目录：%LocalAppData%\OneMark\WebView2。

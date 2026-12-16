@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<customUI xmlns="http://schemas.microsoft.com/office/2009/07/customui">
+  <ribbon>
+    <tabs>
+      <tab id="OneMarkTab" label="Markdown">
+        <group id="OneMarkGroup" label="Markdown 原地转换">
+          <button id="RenderAll"
+                  label="全部转换"
+                  size="large"
+                  onAction="RenderAll"
+                  screentip="把整页 Markdown 源码转换为 OneNote 排版"
+                  supertip="读取当前页的 Markdown 源码并原地转换为 OneNote 渲染内容；点击“全部还原”可恢复源码。" />
+          <button id="RestoreAll"
+                  label="全部还原"
+                  size="large"
+                  onAction="RestoreAll"
+                  screentip="把整页渲染内容还原为 Markdown 源码"
+                  supertip="把当前页已转换的 OneNote 排版内容原地还原为 Markdown 源码。" />
+          <button id="RenderSelection"
+                  label="转换选区"
+                  size="large"
+                  onAction="RenderSelection"
+                  screentip="把选中的 Markdown 源码转换为 OneNote 排版"
+                  supertip="只把当前选中的 Markdown 源码原地转换为 OneNote 渲染内容，其余页面内容保持不变。" />
+          <button id="RestoreSelection"
+                  label="还原选区"
+                  size="large"
+                  onAction="RestoreSelection"
+                  screentip="把选中的渲染内容还原为 Markdown 源码"
+                  supertip="只把当前选中的已转换内容原地还原为 Markdown 源码，其余页面内容保持不变。" />
+        </group>
+        <group id="OneMarkFileGroup" label="Markdown 文件">
+          <button id="ImportMarkdownButton"
+                  label="导入 Markdown"
+                  size="large"
+                  onAction="ImportMarkdown"
+                  screentip="从本地 Markdown 文件导入并立即渲染"
+                  supertip="选择本地 Markdown 文件，用其内容替换当前页正文并立即转换为 OneNote 排版内容。" />
+          <button id="ExportMarkdownButton"
+                  label="导出 Markdown"
+                  size="large"
+                  onAction="ExportMarkdown"
+                  screentip="把当前页导出为 Markdown 文件"
+                  supertip="把当前页面内容还原为 Markdown 文本并保存到本地 .md 文件。" />
+        </group>
+      </tab>
+    </tabs>
+  </ribbon>
+</customUI>

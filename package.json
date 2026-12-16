@@ -1,0 +1,44 @@
+{
+  "name": "onemark-react",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "build:addin": "node scripts/host-tools.mjs build-addin",
+    "package:addin": "node scripts/host-tools.mjs package-addin",
+    "addin:register": "node scripts/host-tools.mjs register",
+    "addin:unregister": "node scripts/host-tools.mjs unregister",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run test:host && npm run test:sync && npm run test:complex && npm run test:roundtrip && npm run test:shortcut",
+    "test:host": "tsx scripts/host-bridge-test.ts",
+    "test:sync": "tsx scripts/sync-test.ts",
+    "test:complex": "tsx scripts/complex-test.ts",
+    "test:roundtrip": "tsx scripts/roundtrip.ts",
+    "test:shortcut": "tsx scripts/shortcut-test.ts",
+    "test:e2e": "tsx scripts/e2e-onenote.ts"
+  },
+  "dependencies": {
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@uiw/react-codemirror": "^4.25.14",
+    "markdown-it": "^15.1.0",
+    "mermaid": "^12.4.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "shiki": "^4.6.1",
+    "temml": "^0.14.1"
+  },
+  "devDependencies": {
+    "@types/markdown-it": "^14.2.0",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "jsdom": "^31.3.0",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.4"
+  }
+}
