@@ -36,6 +36,8 @@ export interface InPlaceRequest {
   selectionXml?: string
   /** 导入的 Markdown 原文（action 为 importMarkdown 时使用）。 */
   markdown?: string
+  /** 导入后新页面的标题；未提供时回退到当前页名称。 */
+  pageName?: string
 }
 
 export interface InPlaceResult {
@@ -681,13 +683,10 @@ export async function runInPlaceConversion(
     if (!source.trim()) throw new Error('导入的 Markdown 文件没有内容')
     const nodes = await renderNodes(source)
     const root = pageDoc.documentElement
-    const pageId = root.getAttribute('ID') ?? ''
-    if (!pageId) throw new Error('当前页面缺少 ID')
-    const name = root.getAttribute('name') ?? ''
+    const name = (request.pageName ?? '').trim() || root.getAttribute('name') || 'Markdown'
     const lang = root.getAttribute('lang') ?? 'zh-CN'
-    const objectIds = /\bobjectID="/.test(pageXml) ? createSyncPlan(pageXml, nodes, parse) : undefined
-    const xml = buildPageXml(nodes, { pageId, name, lang, objectIds })
-    return { xml, changed: true, message: '已导入 Markdown 并转换为 OneNote 渲染内容' }
+    const xml = buildPageXml(nodes, { pageId: '', name, lang })
+    return { xml, changed: true, message: '已生成新页面的 Markdown 渲染内容' }
   }
 
   if (action === 'exportMarkdown') {

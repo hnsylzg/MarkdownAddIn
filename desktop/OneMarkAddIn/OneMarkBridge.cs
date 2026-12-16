@@ -66,7 +66,7 @@ public sealed class OneMarkBridge
         {
             return WithApplication(app =>
             {
-                var (pageId, _) = GetActiveContext(app);
+                var (pageId, sectionId) = GetActiveContext(app);
                 Require(pageId, "当前没有活动页面，请先在 OneNote 中打开并选中一页");
                 var full = GetPageXml(app, pageId, OneNote.PageInfo.piBasic);
                 string? selection = null;
@@ -88,6 +88,7 @@ public sealed class OneMarkBridge
                 return JsonSerializer.Serialize(new
                 {
                     pageId,
+                    sectionId,
                     name = PageName(full) ?? "当前页面",
                     xml = full,
                     lastModifiedTime = Modified(full),

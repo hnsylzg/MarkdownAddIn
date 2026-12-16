@@ -352,17 +352,31 @@ assert.equal(nameOfIndex.get(headingOe.getAttribute('quickStyleIndex')), 'h1', '
 assert.equal(nameOfIndex.get(paragraphOe.getAttribute('quickStyleIndex')), 'p', '新渲染的段落没有映射到页面实际的 p 样式')
 console.log('重排 QuickStyleDef 后选区渲染样式索引正确')
 
-// 11) 导入 Markdown 后立即渲染；导出当前页 Markdown
+// 11) 导入 Markdown 时生成全新页面内容；导出当前页 Markdown
 const importedSource = '# 导入标题\n\n导入段落 **加粗** 与 `代码`\n\n- 导入列表一\n- 导入列表二'
+const importedTitle = '导入文件'
 const importedPage = await runInPlaceConversion(
-  { action: 'importMarkdown', pageXml: plainPageXml(['旧源码行']), markdown: importedSource },
+  {
+    action: 'importMarkdown',
+    pageXml: plainPageXml(['旧源码行']),
+    markdown: importedSource,
+    pageName: importedTitle,
+  } as Parameters<typeof runInPlaceConversion>[0],
   parse,
 )
 assert.equal(importedPage.changed, true)
 assert.ok(importedPage.xml.includes('omk-source'), '导入后没有立即生成渲染内容')
 assert.equal(parseOneNotePage(importedPage.xml, parse).markdown, importedSource, '导入渲染结果无法还原为导入的 Markdown')
-assert.equal(parse(importedPage.xml).documentElement.getAttribute('ID'), pageId, '导入丢失页面 ID')
-assert.ok(!importedPage.xml.includes('旧源码行'), '导入没有替换当前页正文')
+const importedRoot = parse(importedPage.xml).documentElement
+assert.equal(importedRoot.getAttribute('ID') ?? '', '', '导入内容不应携带当前页面 ID')
+assert.equal(importedRoot.getAttribute('name'), importedTitle, '导入页面标题没有使用指定文件名')
+assert.equal(
+  importedRoot.getElementsByTagNameNS(ONE, 'Title')[0]?.textContent,
+  importedTitle,
+  '导入页面可见标题没有使用指定文件名',
+)
+assert.ok(!importedPage.xml.includes('旧源码行'), '导入结果不应包含当前页面旧正文')
+assert.ok(!/\bobjectID="/.test(importedPage.xml), '新建页面的导入内容不应复用当前页面 objectID')
 const exportedRendered = await runInPlaceConversion({ action: 'exportMarkdown', pageXml: importedPage.xml }, parse)
 assert.equal(exportedRendered.changed, false, '导出不应改动页面')
 assert.equal(exportedRendered.markdown, importedSource, '渲染页面导出的 Markdown 与原文不一致')
@@ -382,6 +396,6 @@ await assert.rejects(
   () => runInPlaceConversion({ action: 'exportMarkdown', pageXml: emptyPageXml }, parse),
   /没有可导出/,
 )
-console.log('导入 Markdown 立即渲染与导出 Markdown 通过')
+console.log('导入 Markdown 生成新页内容与导出 Markdown 通过')
 
 console.log('全部原地转换用例通过')

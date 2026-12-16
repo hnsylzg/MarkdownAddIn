@@ -58,7 +58,12 @@ internal sealed class ConverterHost : Form
 
     protected override bool ShowWithoutActivation => true;
 
-    public async Task<ConversionResponse> ConvertAsync(string action, string pageXml, string? selectionXml, string? markdown = null)
+    public async Task<ConversionResponse> ConvertAsync(
+        string action,
+        string pageXml,
+        string? selectionXml,
+        string? markdown = null,
+        string? pageName = null)
     {
         if (!_ready.Task.IsCompleted)
         {
@@ -73,7 +78,7 @@ internal sealed class ConverterHost : Form
         var id = Interlocked.Increment(ref _nextRequestId);
         var pending = new TaskCompletionSource<ConversionResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[id] = pending;
-        var payload = JsonSerializer.Serialize(new { id, action, pageXml, selectionXml, markdown });
+        var payload = JsonSerializer.Serialize(new { id, action, pageXml, selectionXml, markdown, pageName });
         try
         {
             core.PostWebMessageAsJson(payload);

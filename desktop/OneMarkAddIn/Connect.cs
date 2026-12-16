@@ -283,6 +283,7 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
         Log($"RunAction {action} thread={Thread.CurrentThread.ManagedThreadId} apt={Thread.CurrentThread.GetApartmentState()} sync={SynchronizationContext.Current?.GetType().Name ?? "null"}");
 
         string? importedMarkdown = null;
+        string? importTitle = null;
         if (action == "importMarkdown")
         {
             var importPath = PickImportFile();
@@ -293,7 +294,8 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
             }
             using var reader = new StreamReader(importPath, Encoding.UTF8, true);
             importedMarkdown = reader.ReadToEnd();
-            Log($"Action importMarkdown file={importPath} chars={importedMarkdown.Length}");
+            importTitle = ImportPageTitle(importPath!);
+            Log($"Action importMarkdown file={importPath} title={importTitle} chars={importedMarkdown.Length}");
         }
 
         var bridge = _bridge ??= new OneMarkBridge();
@@ -303,7 +305,12 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
             throw new InvalidOperationException(snapshot.SelectionError ?? "请先在 OneNote 中选中要转换的内容");
 
         var converter = EnsureConverterHost();
-        var response = await converter.ConvertAsync(action, snapshot.PageXml, snapshot.SelectionXml, importedMarkdown);
+        var response = await converter.ConvertAsync(
+            action,
+            snapshot.PageXml,
+            snapshot.SelectionXml,
+            importedMarkdown,
+            action == "importMarkdown" ? importTitle : null);
         if (!response.Ok) throw new InvalidOperationException(string.IsNullOrWhiteSpace(response.Error) ? "转换失败" : response.Error);
 
         if (action == "exportMarkdown")
@@ -323,6 +330,20 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
         if (!response.Changed || string.IsNullOrWhiteSpace(response.Xml))
         {
             Log($"Action {action} no changes: {response.Message}");
+            return;
+        }
+
+        if (action == "importMarkdown")
+        {
+            if (string.IsNullOrWhiteSpace(importTitle))
+                throw new InvalidOperationException("无法从导入文件名生成页面标题");
+            // 导入不会改写当前页：先在当前分节新建页面，再把仅含新内容的 XML 写入新页
+            var created = ParseSnapshot(bridge.CreatePage(importTitle!, snapshot.SectionId), requireXml: false);
+            if (string.IsNullOrWhiteSpace(created.PageId))
+                throw new InvalidOperationException("OneNote 没有返回新页面 ID");
+            ParseSnapshot(bridge.WritePage(created.PageId, response.Xml!));
+            Log($"Action importMarkdown created page id={created.PageId} title={importTitle} chars={response.Xml!.Length}");
+            Log($"Action importMarkdown done: {response.Message}");
             return;
         }
 
@@ -386,6 +407,12 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
         return string.IsNullOrWhiteSpace(result) ? "Markdown" : result;
     }
 
+    private static string ImportPageTitle(string path)
+    {
+        var title = Path.GetFileNameWithoutExtension(path);
+        return string.IsNullOrWhiteSpace(title) ? "Markdown" : title!.Trim();
+    }
+
     private static ConverterHost EnsureConverterHost()
     {
         if (_converter != null && !_converter.IsDisposed) return _converter;
@@ -420,13 +447,15 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
 
     private sealed class PageSnapshot
     {
+        public string PageId { get; set; } = string.Empty;
+        public string SectionId { get; set; } = string.Empty;
         public string Name { get; set; } = string.Empty;
         public string PageXml { get; set; } = string.Empty;
         public string? SelectionXml { get; set; }
         public string? SelectionError { get; set; }
     }
 
-    private static PageSnapshot ParseSnapshot(string json)
+    private static PageSnapshot ParseSnapshot(string json, bool requireXml = true)
     {
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
@@ -436,9 +465,13 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
         var xml = root.TryGetProperty("xml", out var xmlElement) && xmlElement.ValueKind == JsonValueKind.String
             ? xmlElement.GetString()
             : null;
-        if (string.IsNullOrWhiteSpace(xml)) throw new InvalidOperationException("OneNote 没有返回页面内容");
+        if (requireXml && string.IsNullOrWhiteSpace(xml)) throw new InvalidOperationException("OneNote 没有返回页面内容");
 
-        var snapshot = new PageSnapshot { PageXml = xml! };
+        var snapshot = new PageSnapshot { PageXml = xml ?? string.Empty };
+        if (root.TryGetProperty("pageId", out var pageIdElement) && pageIdElement.ValueKind == JsonValueKind.String)
+            snapshot.PageId = pageIdElement.GetString() ?? string.Empty;
+        if (root.TryGetProperty("sectionId", out var sectionIdElement) && sectionIdElement.ValueKind == JsonValueKind.String)
+            snapshot.SectionId = sectionIdElement.GetString() ?? string.Empty;
         if (root.TryGetProperty("name", out var nameElement) && nameElement.ValueKind == JsonValueKind.String)
             snapshot.Name = nameElement.GetString() ?? string.Empty;
         if (root.TryGetProperty("selectionXml", out var selection) && selection.ValueKind == JsonValueKind.String)
