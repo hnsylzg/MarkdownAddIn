@@ -99,6 +99,35 @@ public sealed class MarkdownAddInBridge
         }
     });
 
+    /// <summary>导入 Markdown 用：读取当前活动分节；该分节可能还没有任何页面。</summary>
+    public string GetImportTargetSection() => Invoke("读取当前分节", () =>
+    {
+        lock (_sync)
+        {
+            return WithApplication(app =>
+            {
+                var (_, sectionId) = GetActiveContext(app);
+                if (string.IsNullOrWhiteSpace(sectionId)) sectionId = ResolveSectionId(app);
+                Require(sectionId, "找不到可用的 OneNote 分节，请先打开一个笔记本");
+                return JsonSerializer.Serialize(new { sectionId });
+            });
+        }
+    });
+
+    /// <summary>在 OneNote 中切换到指定页面。</summary>
+    public string NavigateToPage(string pageId) => Invoke("切换到页面", () =>
+    {
+        lock (_sync)
+        {
+            return WithApplication(app =>
+            {
+                Require(pageId, "缺少要切换到的页面 ID");
+                app.NavigateTo(pageId);
+                return JsonSerializer.Serialize(new { pageId });
+            });
+        }
+    });
+
     /// <summary>用完整页面 XML 原地更新当前活动页面（objectID 匹配由前端生成）。</summary>
     public string UpdateActivePage(string xml) => Invoke("原地更新当前活动页", () =>
     {
@@ -314,9 +343,13 @@ public sealed class MarkdownAddInBridge
 
     private static string ResolveSectionId(OneNote.IApplication app)
     {
-        var section = XDocument.Parse(GetHierarchyXml(app))
+        var sections = XDocument.Parse(GetHierarchyXml(app))
             .Descendants()
-            .FirstOrDefault(e => e.Name.LocalName == "Section" && e.Attribute("ID") != null);
+            .Where(e => e.Name.LocalName == "Section" && e.Attribute("ID") != null)
+            .ToList();
+        var section =
+            sections.FirstOrDefault(e => string.Equals((string?)e.Attribute("isCurrentlyViewed"), "true", StringComparison.OrdinalIgnoreCase))
+            ?? sections.FirstOrDefault();
         return Require(section?.Attribute("ID")?.Value, "OneNote 层级中没有可用分节");
     }
 

@@ -34,8 +34,8 @@
                   label="导入 Markdown"
                   size="large"
                   onAction="ImportMarkdown"
-                  screentip="从本地 Markdown 文件新建页面并立即渲染"
-                  supertip="选择本地 Markdown 文件，在当前分节新建页面，以文件主文件名作为页面标题并渲染内容；当前页面保持不变。" />
+                  screentip="从本地 Markdown 文件新建页面并立即渲染（支持多选批量导入）"
+                  supertip="选择一个或多个本地 Markdown 文件，为每个文件在当前分节新建页面，以文件主文件名作为页面标题并渲染内容；当前页面保持不变。" />
           <button id="ExportMarkdownButton"
                   label="导出 Markdown"
                   size="large"

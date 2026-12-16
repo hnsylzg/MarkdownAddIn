@@ -35,6 +35,10 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
     private const string LastImportDirectoryValue = "LastImportDirectory";
     private const string LastExportDirectoryValue = "LastExportDirectory";
 
+    // 导入 Markdown 时只需要一个合法的空页面壳给转换页取默认语言；新分区即使没有任何页面也能导入
+    private const string ImportPlaceholderPageXml =
+        "<?xml version=\"1.0\"?><one:Page xmlns:one=\"http://schemas.microsoft.com/office/onenote/2013/onenote\" ID=\"\" name=\"\" lang=\"zh-CN\"></one:Page>";
+
     static Connect()
     {
         // DllHost 代理进程不会读取 MarkdownAddIn.dll.config 的绑定重定向，
@@ -287,35 +291,27 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
         EnsureUiThread();
         Log($"RunAction {action} thread={Thread.CurrentThread.ManagedThreadId} apt={Thread.CurrentThread.GetApartmentState()} sync={SynchronizationContext.Current?.GetType().Name ?? "null"}");
 
-        string? importedMarkdown = null;
-        string? importTitle = null;
+        var bridge = _bridge ??= new MarkdownAddInBridge();
         if (action == "importMarkdown")
         {
-            var importPath = PickImportFile();
-            if (string.IsNullOrWhiteSpace(importPath))
+            var importPaths = PickImportFiles();
+            if (importPaths.Length == 0)
             {
                 Log("Action importMarkdown canceled");
                 return;
             }
-            using var reader = new StreamReader(importPath, Encoding.UTF8, true);
-            importedMarkdown = reader.ReadToEnd();
-            importTitle = ImportPageTitle(importPath!);
-            Log($"Action importMarkdown file={importPath} title={importTitle} chars={importedMarkdown.Length}");
+            var importConverter = EnsureConverterHost();
+            await ImportMarkdownAsync(bridge, importConverter, importPaths);
+            return;
         }
 
-        var bridge = _bridge ??= new MarkdownAddInBridge();
         var includeSelection = action == "renderSelection" || action == "restoreSelection";
         var snapshot = ParseSnapshot(bridge.GetActivePageForConversion(includeSelection));
         if (includeSelection && string.IsNullOrWhiteSpace(snapshot.SelectionXml))
             throw new InvalidOperationException(snapshot.SelectionError ?? "请先在 OneNote 中选中要转换的内容");
 
         var converter = EnsureConverterHost();
-        var response = await converter.ConvertAsync(
-            action,
-            snapshot.PageXml,
-            snapshot.SelectionXml,
-            importedMarkdown,
-            action == "importMarkdown" ? importTitle : null);
+        var response = await converter.ConvertAsync(action, snapshot.PageXml, snapshot.SelectionXml);
         if (!response.Ok) throw new InvalidOperationException(string.IsNullOrWhiteSpace(response.Error) ? "转换失败" : response.Error);
 
         if (action == "exportMarkdown")
@@ -338,23 +334,74 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
             return;
         }
 
-        if (action == "importMarkdown")
-        {
-            if (string.IsNullOrWhiteSpace(importTitle))
-                throw new InvalidOperationException("无法从导入文件名生成页面标题");
-            // 导入不会改写当前页：先在当前分节新建页面，再把仅含新内容的 XML 写入新页
-            var created = ParseSnapshot(bridge.CreatePage(importTitle!, snapshot.SectionId), requireXml: false);
-            if (string.IsNullOrWhiteSpace(created.PageId))
-                throw new InvalidOperationException("OneNote 没有返回新页面 ID");
-            ParseSnapshot(bridge.WritePage(created.PageId, response.Xml!));
-            Log($"Action importMarkdown created page id={created.PageId} title={importTitle} chars={response.Xml!.Length}");
-            Log($"Action importMarkdown done: {response.Message}");
-            return;
-        }
-
         // 写回失败时 Bridge 返回 { "error": "..." }，ParseSnapshot 会抛出其中文说明
         ParseSnapshot(bridge.UpdateActivePage(response.Xml!));
         Log($"Action {action} done: {response.Message}");
+    }
+
+    private static async Task ImportMarkdownAsync(MarkdownAddInBridge bridge, ConverterHost converter, string[] importPaths)
+    {
+        // 导入会在当前分节新建页面，不依赖当前页：新分区分区没有页面时也必须能导入
+        var target = ParseSnapshot(bridge.GetImportTargetSection(), requireXml: false);
+        var sectionId = target.SectionId;
+        Log($"Action importMarkdown target section={sectionId} files={importPaths.Length}");
+
+        var succeeded = 0;
+        var failures = new List<string>();
+        string? lastCreatedPageId = null;
+        foreach (var importPath in importPaths)
+        {
+            try
+            {
+                string markdown;
+                using (var reader = new StreamReader(importPath, Encoding.UTF8, true))
+                    markdown = reader.ReadToEnd();
+                var title = ImportPageTitle(importPath);
+                Log($"Action importMarkdown file={importPath} title={title} chars={markdown.Length}");
+
+                var response = await converter.ConvertAsync("importMarkdown", ImportPlaceholderPageXml, null, markdown, title);
+                if (!response.Ok)
+                    throw new InvalidOperationException(string.IsNullOrWhiteSpace(response.Error) ? "转换失败" : response.Error);
+                if (!response.Changed || string.IsNullOrWhiteSpace(response.Xml))
+                    throw new InvalidOperationException("没有生成可写入的页面内容");
+
+                // 导入不会改写当前页：先在当前分节新建页面，再把仅含新内容的 XML 写入新页
+                var created = ParseSnapshot(bridge.CreatePage(title, sectionId), requireXml: false);
+                if (string.IsNullOrWhiteSpace(created.PageId))
+                    throw new InvalidOperationException("OneNote 没有返回新页面 ID");
+                ParseSnapshot(bridge.WritePage(created.PageId, response.Xml!));
+                succeeded++;
+                lastCreatedPageId = created.PageId;
+                Log($"Action importMarkdown created page id={created.PageId} title={title} chars={response.Xml!.Length}");
+            }
+            catch (Exception ex)
+            {
+                Log($"Action importMarkdown failed file={importPath}: {ex}");
+                failures.Add($"{Path.GetFileName(importPath)}：{ex.Message}");
+            }
+        }
+
+        Log($"Action importMarkdown done: success={succeeded} failed={failures.Count}");
+        if (!string.IsNullOrWhiteSpace(lastCreatedPageId))
+        {
+            try
+            {
+                bridge.NavigateToPage(lastCreatedPageId!);
+                Log($"Action importMarkdown navigated page={lastCreatedPageId}");
+            }
+            catch (Exception ex)
+            {
+                Log($"Action importMarkdown navigate failed page={lastCreatedPageId}: {ex}");
+            }
+        }
+        if (failures.Count > 0)
+        {
+            var details = string.Join("\n", failures.Take(5));
+            if (failures.Count > 5) details += $"\n……另有 {failures.Count - 5} 个文件失败";
+            throw new InvalidOperationException($"已导入 {succeeded} 个文件，失败 {failures.Count} 个：\n{details}");
+        }
+        if (succeeded > 1)
+            ShowMessage($"已导入 {succeeded} 个 Markdown 文件。", MessageBoxIcon.Information);
     }
 
     [DllImport("user32.dll")]
@@ -406,7 +453,7 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
         return Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
     }
 
-    private static string? PickImportFile()
+    private static string[] PickImportFiles()
     {
         var lastImport = ReadDirectorySetting(LastImportDirectoryValue);
         var lastExport = ReadDirectorySetting(LastExportDirectoryValue);
@@ -415,19 +462,19 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
             Title = "导入 Markdown",
             Filter = "Markdown 文件 (*.md;*.markdown)|*.md;*.markdown|所有文件 (*.*)|*.*",
             CheckFileExists = true,
-            Multiselect = false,
+            Multiselect = true,
             RestoreDirectory = true,
         };
         var initialDir = ResolveInitialDirectory(lastImport, lastExport);
         if (!string.IsNullOrWhiteSpace(initialDir)) dialog.InitialDirectory = initialDir;
-        if (ShowFileDialog(dialog) != DialogResult.OK) return null;
-        var directory = Path.GetDirectoryName(dialog.FileName);
+        if (ShowFileDialog(dialog) != DialogResult.OK || dialog.FileNames.Length == 0) return Array.Empty<string>();
+        var directory = Path.GetDirectoryName(dialog.FileNames[0]);
         if (!string.IsNullOrWhiteSpace(directory) && Directory.Exists(directory)
             && !string.Equals(directory, lastImport, StringComparison.OrdinalIgnoreCase))
         {
             SaveDirectorySetting(LastImportDirectoryValue, directory);
         }
-        return dialog.FileName;
+        return dialog.FileNames;
     }
 
     private static string? PickExportFile(string suggestedName)

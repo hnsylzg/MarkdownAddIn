@@ -475,6 +475,18 @@ await assert.rejects(
   () => runInPlaceConversion({ action: 'exportMarkdown', pageXml: emptyPageXml }, parse),
   /没有可导出/,
 )
+// 新分区没有任何页面时，加载项只传一个空页面壳给转换页；导入不应依赖当前页内容
+const barePageShell = `<?xml version="1.0"?><one:Page xmlns:one="${ONE}" lang="zh-CN"></one:Page>`
+const importedFromEmptySection = await runInPlaceConversion(
+  { action: 'importMarkdown', pageXml: barePageShell, markdown: '# 空分区导入\n\n正文', pageName: '空分区导入' },
+  parse,
+)
+assert.equal(
+  parseOneNotePage(importedFromEmptySection.xml, parse).markdown,
+  '# 空分区导入\n\n正文',
+  '空分区占位页导入的渲染结果无法还原',
+)
+assert.equal(parse(importedFromEmptySection.xml).documentElement.getAttribute('name'), '空分区导入', '空分区导入页面标题不一致')
 console.log('导入 Markdown 生成新页内容与导出 Markdown 通过')
 
 console.log('全部原地转换用例通过')
