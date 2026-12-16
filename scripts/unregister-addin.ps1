@@ -1,7 +1,7 @@
 param(
   [string]$Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path,
   [string]$Clsid = '{6B5D8C2E-9A44-4B7F-8C31-3D2E3F4A5B60}',
-  [string]$ProgId = 'OneMark.AddIn'
+  [string]$ProgId = 'MarkdownAddIn.AddIn'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,4 +26,4 @@ foreach ($path in $paths) {
   }
 }
 
-Write-Output 'OneMark add-in registration removed. Restart OneNote to unload it.'
+Write-Output 'MarkdownAddIn add-in registration removed. Restart OneNote to unload it.'

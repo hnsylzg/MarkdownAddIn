@@ -1,7 +1,7 @@
 param(
   [string]$Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path,
   [string]$Clsid = '{6B5D8C2E-9A44-4B7F-8C31-3D2E3F4A5B60}',
-  [string]$ProgId = 'OneMark.AddIn',
+  [string]$ProgId = 'MarkdownAddIn.AddIn',
   [string]$FriendlyName = 'Markdown',
   [string]$Description = 'Markdown editing and incremental write-back for OneNote'
 )
@@ -38,15 +38,15 @@ Assert-X64OneNote
 
 function Find-AddInDll {
   param([string]$Base)
-  $direct = Join-Path $Base 'OneMarkAddIn.dll'
+  $direct = Join-Path $Base 'MarkdownAddIn.dll'
   if (Test-Path -LiteralPath $direct) { return (Resolve-Path -LiteralPath $direct).Path }
 
-  $frameworkBuild = Join-Path $Base 'desktop\OneMarkAddIn\bin\Release\net462\OneMarkAddIn.dll'
+  $frameworkBuild = Join-Path $Base 'desktop\MarkdownAddIn\bin\Release\net462\MarkdownAddIn.dll'
   if (Test-Path -LiteralPath $frameworkBuild) { return (Resolve-Path -LiteralPath $frameworkBuild).Path }
 
-  $searchRoot = Join-Path $Base 'desktop\OneMarkAddIn\bin\Release'
+  $searchRoot = Join-Path $Base 'desktop\MarkdownAddIn\bin\Release'
   if (-not (Test-Path -LiteralPath $searchRoot)) { return $null }
-  $found = Get-ChildItem -Path $searchRoot -Filter 'OneMarkAddIn.dll' -File -Recurse -ErrorAction SilentlyContinue |
+  $found = Get-ChildItem -Path $searchRoot -Filter 'MarkdownAddIn.dll' -File -Recurse -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTime -Descending |
     Select-Object -First 1
   if ($found) { return $found.FullName }
@@ -55,7 +55,7 @@ function Find-AddInDll {
 
 $addinDll = Find-AddInDll -Base $Root
 if (-not $addinDll) {
-  throw 'OneMarkAddIn.dll not found. Run npm run build:addin first.'
+  throw 'MarkdownAddIn.dll not found. Run npm run build:addin first.'
 }
 
 $peBytes = [IO.File]::ReadAllBytes($addinDll)
@@ -84,7 +84,7 @@ Set-UserRegistryValue "Software\Classes\CLSID\$Clsid" '(default)' $ProgId
 Set-UserRegistryValue "Software\Classes\CLSID\$Clsid" 'AppID' $Clsid
 Set-UserRegistryValue $inprocPath '(default)' 'mscoree.dll'
 Set-UserRegistryValue $inprocPath 'Assembly' $assemblyName
-Set-UserRegistryValue $inprocPath 'Class' 'OneMarkAddIn.Connect'
+Set-UserRegistryValue $inprocPath 'Class' 'MarkdownAddIn.Connect'
 Set-UserRegistryValue $inprocPath 'RuntimeVersion' 'v4.0.30319'
 Set-UserRegistryValue $inprocPath 'ThreadingModel' 'Apartment'
 Set-UserRegistryValue $inprocPath 'CodeBase' $addinDll

@@ -16,7 +16,7 @@ const isWindows = process.platform === 'win32'
 const npmCommand = isWindows ? 'npm.cmd' : 'npm'
 
 async function resolveDotnetCommand() {
-  if (process.env.ONEMARK_DOTNET) return process.env.ONEMARK_DOTNET
+  if (process.env.MARKDOWN_ADDIN_DOTNET) return process.env.MARKDOWN_ADDIN_DOTNET
   if (isWindows) {
     const candidate = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'dotnet', 'dotnet.exe')
     try {
@@ -81,18 +81,18 @@ async function assertX64Assembly(assembly) {
 }
 
 function addinAssemblyPath() {
-  return path.join(root, 'desktop', 'OneMarkAddIn', 'bin', 'Release', 'net462', 'OneMarkAddIn.dll')
+  return path.join(root, 'desktop', 'MarkdownAddIn', 'bin', 'Release', 'net462', 'MarkdownAddIn.dll')
 }
 
 async function buildAddin() {
   await npm(['run', 'build'])
-  await run(dotnetCommand, ['build', 'desktop/OneMarkAddIn/OneMarkAddIn.csproj', '-c', 'Release'], { env: dotnetEnv })
+  await run(dotnetCommand, ['build', 'desktop/MarkdownAddIn/MarkdownAddIn.csproj', '-c', 'Release'], { env: dotnetEnv })
 
   const assembly = addinAssemblyPath()
   try {
     await fs.access(assembly)
   } catch {
-    throw new Error(`没有找到 OneMarkAddIn.dll（${assembly}）`)
+    throw new Error(`没有找到 MarkdownAddIn.dll（${assembly}）`)
   }
   await assertX64Assembly(assembly)
 
@@ -148,7 +148,7 @@ function shortMsiId(prefix, key) {
 }
 
 function deterministicMsiGuid(key) {
-  const bytes = createHash('sha1').update(`OneMarkAddIn:${key}`).digest().subarray(0, 16)
+  const bytes = createHash('sha1').update(`MarkdownAddIn:${key}`).digest().subarray(0, 16)
   bytes[6] = (bytes[6] & 0x0f) | 0x50
   bytes[8] = (bytes[8] & 0x3f) | 0x80
   const hex = bytes.toString('hex').toUpperCase()
@@ -207,8 +207,8 @@ async function createMsi(stage, outputPath, version) {
   const componentRefs = componentIds.map((id) => `      <ComponentRef Id="${id}" />`).join('\n')
 
   const clsid = '{6B5D8C2E-9A44-4B7F-8C31-3D2E3F4A5B60}'
-  const progId = 'OneMark.AddIn'
-  const assemblyName = 'OneMarkAddIn, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null'
+  const progId = 'MarkdownAddIn.AddIn'
+  const assemblyName = 'MarkdownAddIn, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null'
   const addinKey = `Software\\Microsoft\\Office\\OneNote\\AddIns\\${progId}`
   const addinKey16 = `Software\\Microsoft\\Office\\16.0\\OneNote\\AddIns\\${progId}`
   const inprocKey = `Software\\Classes\\CLSID\\${clsid}\\InprocServer32`
@@ -217,15 +217,15 @@ async function createMsi(stage, outputPath, version) {
   // Direct HKCU registry authoring replaces regsvr32/PowerShell custom actions.
   // Classic .NET Framework COM host (mscoree.dll) + empty DllSurrogate, matching
   // how proven OneNote add-ins load in OneNote's DllHost surrogate.
-  const registration = `      <Component Id="OneMarkRegistration" Guid="${deterministicMsiGuid('registry')}">
+  const registration = `      <Component Id="MarkdownAddInRegistration" Guid="${deterministicMsiGuid('registry')}">
         <RegistryValue Root="HKCU" Key="Software\\Classes\\CLSID\\${clsid}" Type="string" Value="${progId}" KeyPath="yes" />
         <RegistryValue Root="HKCU" Key="Software\\Classes\\CLSID\\${clsid}" Name="AppID" Type="string" Value="${clsid}" />
         <RegistryValue Root="HKCU" Key="${inprocKey}" Type="string" Value="mscoree.dll" />
         <RegistryValue Root="HKCU" Key="${inprocKey}" Name="Assembly" Type="string" Value="${assemblyName}" />
-        <RegistryValue Root="HKCU" Key="${inprocKey}" Name="Class" Type="string" Value="OneMarkAddIn.Connect" />
+        <RegistryValue Root="HKCU" Key="${inprocKey}" Name="Class" Type="string" Value="MarkdownAddIn.Connect" />
         <RegistryValue Root="HKCU" Key="${inprocKey}" Name="RuntimeVersion" Type="string" Value="v4.0.30319" />
         <RegistryValue Root="HKCU" Key="${inprocKey}" Name="ThreadingModel" Type="string" Value="Apartment" />
-        <RegistryValue Root="HKCU" Key="${inprocKey}" Name="CodeBase" Type="string" Value="[INSTALLDIR]OneMarkAddIn.dll" />
+        <RegistryValue Root="HKCU" Key="${inprocKey}" Name="CodeBase" Type="string" Value="[INSTALLDIR]MarkdownAddIn.dll" />
         <RegistryValue Root="HKCU" Key="Software\\Classes\\CLSID\\${clsid}\\ProgID" Type="string" Value="${progId}" />
         <RegistryValue Root="HKCU" Key="${appIdKey}" Type="string" Value="" />
         <RegistryValue Root="HKCU" Key="${appIdKey}" Name="DllSurrogate" Type="string" Value="" />
@@ -258,26 +258,26 @@ async function createMsi(stage, outputPath, version) {
     <SummaryInformation Description="MarkdownAddIn COM Add-in" />
     <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of MarkdownAddIn is already installed." />
     <MediaTemplate EmbedCab="yes" />
-    <Property Id="ONEMARK_OFFICEPLATFORM">
+    <Property Id="MARKDOWN_ADDIN_OFFICEPLATFORM">
       <RegistrySearch Id="OfficePlatformMachine" Type="raw" Root="HKLM" Key="SOFTWARE\\Microsoft\\Office\\ClickToRun\\Configuration" Name="Platform" />
     </Property>
-    <Property Id="ONEMARK_OFFICEPLATFORMCU">
+    <Property Id="MARKDOWN_ADDIN_OFFICEPLATFORMCU">
       <RegistrySearch Id="OfficePlatformUser" Type="raw" Root="HKCU" Key="SOFTWARE\\Microsoft\\Office\\ClickToRun\\Configuration" Name="Platform" />
     </Property>
     <Launch Condition="VersionNT64" Message="MarkdownAddIn requires 64-bit Windows and 64-bit OneNote." />
-    <Launch Condition="(NOT ONEMARK_OFFICEPLATFORM OR ONEMARK_OFFICEPLATFORM = &quot;x64&quot;) AND (NOT ONEMARK_OFFICEPLATFORMCU OR ONEMARK_OFFICEPLATFORMCU = &quot;x64&quot;)" Message="MarkdownAddIn requires 64-bit OneNote. Detected a 32-bit Office installation." />
+    <Launch Condition="(NOT MARKDOWN_ADDIN_OFFICEPLATFORM OR MARKDOWN_ADDIN_OFFICEPLATFORM = &quot;x64&quot;) AND (NOT MARKDOWN_ADDIN_OFFICEPLATFORMCU OR MARKDOWN_ADDIN_OFFICEPLATFORMCU = &quot;x64&quot;)" Message="MarkdownAddIn requires 64-bit OneNote. Detected a 32-bit Office installation." />
 ${typeLibActions}    <InstallExecuteSequence>
       <Custom Action="RegisterOfficeTypeLibs" After="InstallFiles" Condition="NOT Installed OR REINSTALL" />
       <Custom Action="UnregisterOfficeTypeLibs" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot;" />
     </InstallExecuteSequence>
     <StandardDirectory Id="LocalAppDataFolder">
-      <Directory Id="OneMarkDir" Name="OneMark">
+      <Directory Id="MarkdownAddInDir" Name="MarkdownAddIn">
         <Directory Id="INSTALLDIR" Name="AddIn" />
       </Directory>
     </StandardDirectory>
     <Feature Id="Main" Title="MarkdownAddIn" Level="1">
       <ComponentGroupRef Id="PayloadComponents" />
-      <ComponentRef Id="OneMarkRegistration" />
+      <ComponentRef Id="MarkdownAddInRegistration" />
     </Feature>
   </Package>
   <Fragment>
@@ -335,7 +335,7 @@ async function packageAddin() {
   try {
     await fs.access(assembly)
   } catch {
-    throw new Error(`没有找到 OneMarkAddIn.dll（${assembly}）`)
+    throw new Error(`没有找到 MarkdownAddIn.dll（${assembly}）`)
   }
 
   const setupRoot = path.join(root, 'release', 'MarkdownAddIn')

@@ -1,5 +1,5 @@
 /**
- * Markdown 节点模型，对应 sample-page.xml 中 OneMark 写入 OneNote 的页面结构。
+ * Markdown 节点模型，对应 sample-page.xml 中 MarkdownAddIn 写入 OneNote 的页面结构。
  *
  * 约定：每个最终落到 `<one:OE>` 上的文本都保留自己的 `source`（原始 Markdown 片段），
  * 渲染内容放在 `html`（写入 `<one:T><![CDATA[...]]></one:T>` 的内联 HTML）。

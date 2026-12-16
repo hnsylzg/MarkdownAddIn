@@ -1,5 +1,5 @@
 param(
-  [string]$Target = (Join-Path $env:LOCALAPPDATA 'OneMark\AddIn')
+  [string]$Target = (Join-Path $env:LOCALAPPDATA 'MarkdownAddIn\AddIn')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,6 +22,15 @@ if (Test-Path -LiteralPath $typeLibs) {
   & $typeLibs -Unregister -Quiet
 }
 
+foreach ($path in @('Software\MarkdownAddIn\Settings')) {
+  try {
+    [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($path, $false)
+    Write-Output "Removed HKCU\$path"
+  } catch {
+    Write-Output "Not present: HKCU\$path"
+  }
+}
+
 Remove-Item -LiteralPath $Target -Recurse -Force -ErrorAction SilentlyContinue
-Write-Output "OneMark add-in files removed from $Target"
+Write-Output "MarkdownAddIn add-in files removed from $Target"
 Write-Output 'Restart OneNote to complete uninstallation.'

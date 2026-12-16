@@ -10,14 +10,14 @@
  *   CreatePage(name, sectionId?)     -> OneNotePage            （空白新页，xml 为空字符串）
  *   WritePage(pageId, xml)           -> OneNotePage            （用 UpdatePageContent 写入后重新读回）
  *
- * OneNote 加载项（desktop/OneMarkAddIn）额外提供：
+ * OneNote 加载项（desktop/MarkdownAddIn）额外提供：
  *   GetActivePageXml(selectionOnly)  -> OneNotePage            （当前活动页；为 true 时优先取选区）
  *   UpdateActivePage(xml)            -> OneNotePage            （原地更新当前活动页）
  *   CreateTestPage(name)             -> OneNotePage            （在活动页所在分节新建测试页）
  *
  * 任一方法失败时返回 `{ "error": "中文说明" }`，decode() 会把它转成前端可捕获的 Error。
  *
- * 写入规则（COM 实测，详见 onemark-spec.md 第 8 节）：
+ * 写入规则（COM 实测，详见仓库根目录的历史规格说明第 8 节）：
  * - 新建页：传给 WritePage 的 XML 不带 objectID；由 OneNote 补全。自带 ID 会被拒绝（0x8004200E）。
  * - 已有页：必须先 ReadPage 读回，再用 createSyncPlan 按 omk-source 匹配复用 objectID；
  *   直接写入无 ID 的 XML 会追加新大纲，而不是替换原内容。
@@ -66,11 +66,11 @@ interface Bridge {
 
 declare global {
   interface Window {
-    chrome?: { webview?: { hostObjects?: { oneMarkBridge?: Bridge } } }
+    chrome?: { webview?: { hostObjects?: { markdownAddInBridge?: Bridge } } }
     /** 可选的同步注入对象，供测试或自定义宿主使用。 */
-    oneMarkHostBridge?: Bridge
+    markdownAddInHostBridge?: Bridge
     /** 显式指定宿主模式；未设置时优先检测 WebView2 注入对象，否则使用本地样本。 */
-    oneMarkHostMode?: 'message' | 'local'
+    markdownAddInHostMode?: 'message' | 'local'
   }
 }
 
@@ -90,7 +90,7 @@ function decode<T>(value: unknown): T {
   return parsed as T
 }
 
-/** WebView2 宿主对象：与原版 OneMark 的 `chrome.webview.hostObjects` 方式一致。 */
+/** WebView2 宿主对象：与 WebView2 `chrome.webview.hostObjects` 注入方式一致。 */
 export class WebView2Host implements OneNoteHost {
   readonly id = 'webview2'
   readonly label = 'WebView2 桌面宿主（OneNote COM）'
@@ -124,14 +124,14 @@ export class WebView2Host implements OneNoteHost {
 }
 
 interface HostRequest {
-  type: 'onemark:host-request'
+  type: 'markdownaddin:host-request'
   id: string
   method: keyof Bridge
   params: unknown[]
 }
 
 interface HostResponse {
-  type: 'onemark:host-response'
+  type: 'markdownaddin:host-response'
   id: string
   ok: boolean
   result?: unknown
@@ -142,8 +142,8 @@ type HostEventListener = (event: MessageEvent<HostResponse>) => void
 
 /**
  * 消息桥接：页面通过 `window.postMessage` 发出请求，桌面壳在同一个窗口里监听并回发结果。
- * 请求：{ type: 'onemark:host-request', id, method, params }
- * 响应：{ type: 'onemark:host-response', id, ok, result | error }
+ * 请求：{ type: 'markdownaddin:host-request', id, method, params }
+ * 响应：{ type: 'markdownaddin:host-response', id, ok, result | error }
  */
 export class MessageBridgeHost implements OneNoteHost {
   readonly id = 'message'
@@ -159,7 +159,7 @@ export class MessageBridgeHost implements OneNoteHost {
     return new Promise<T>((resolve, reject) => {
       const id = crypto.randomUUID()
       const listener: HostEventListener = (event) => {
-        if (event.source !== this.target || event.data?.type !== 'onemark:host-response' || event.data.id !== id) return
+        if (event.source !== this.target || event.data?.type !== 'markdownaddin:host-response' || event.data.id !== id) return
         this.target.removeEventListener('message', listener)
         this.pending.delete(id)
         if (event.data.ok) {
@@ -179,7 +179,7 @@ export class MessageBridgeHost implements OneNoteHost {
         this.target.removeEventListener('message', listener)
         reject(new Error(`宿主在 ${this.timeoutMs}ms 内没有响应 ${method}，请确认桌面宿主正在运行`))
       }, this.timeoutMs)
-      const request: HostRequest = { type: 'onemark:host-request', id, method, params }
+      const request: HostRequest = { type: 'markdownaddin:host-request', id, method, params }
       // 同一个窗口内通信；用 '*' 可兼容 file:// 的 opaque origin
       this.target.postMessage(request, '*')
     })
@@ -220,7 +220,7 @@ export class LocalFixtureHost implements OneNoteHost {
   }
   async readPage(pageId: string): Promise<OneNotePage> {
     // 回写过的本地测试页优先读回
-    const stored = localStorage.getItem(`onemark.page.${pageId}`)
+    const stored = localStorage.getItem(`markdownaddin.page.${pageId}`)
     if (stored) return { pageId, name: /<one:Page\b[^>]*\bname="([^"]*)"/.exec(stored)?.[1] ?? '', xml: stored, lastModifiedTime: null }
     if (pageId !== (await this.listPages())[0].pageId) throw new Error(`本地样本里没有页面 ${pageId}`)
     return { pageId, name: 'Markdown', xml: this.sampleXml, lastModifiedTime: null }
@@ -232,7 +232,7 @@ export class LocalFixtureHost implements OneNoteHost {
     return this.createPage(name)
   }
   async writePage(pageId: string, xml: string): Promise<OneNotePage> {
-    localStorage.setItem(`onemark.page.${pageId}`, xml)
+    localStorage.setItem(`markdownaddin.page.${pageId}`, xml)
     return { pageId, name: /<one:Page\b[^>]*\bname="([^"]*)"/.exec(xml)?.[1] ?? '', xml, lastModifiedTime: new Date().toISOString() }
   }
   async readActivePage(): Promise<OneNotePage> {
@@ -249,14 +249,14 @@ export class LocalFixtureHost implements OneNoteHost {
 
 /**
  * 按可用性选择宿主：WebView2 宿主对象/注入对象 → 显式指定的 postMessage 桥接 → 本地样本。
- * 设置 `window.oneMarkHostMode = 'message'` 可启用本地桥接服务；'local' 强制走样本模式。
+ * 设置 `window.markdownAddInHostMode = 'message'` 可启用本地桥接服务；'local' 强制走样本模式。
  */
 export function createDefaultHost(sampleXml: string): OneNoteHost {
-  if (window.oneMarkHostMode === 'local') return new LocalFixtureHost(sampleXml)
+  if (window.markdownAddInHostMode === 'local') return new LocalFixtureHost(sampleXml)
 
-  const injected = window.oneMarkHostBridge ?? window.chrome?.webview?.hostObjects?.oneMarkBridge
+  const injected = window.markdownAddInHostBridge ?? window.chrome?.webview?.hostObjects?.markdownAddInBridge
   if (injected) return new WebView2Host(injected)
 
-  if (window.oneMarkHostMode === 'message') return new MessageBridgeHost(window)
+  if (window.markdownAddInHostMode === 'message') return new MessageBridgeHost(window)
   return new LocalFixtureHost(sampleXml)
 }

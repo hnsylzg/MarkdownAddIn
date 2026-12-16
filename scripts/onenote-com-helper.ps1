@@ -63,7 +63,7 @@ try {
       $text = Get-HierarchyText $app 4
       if (-not $text) { throw 'GetHierarchy returned no XML' }
       [xml]$hierarchy = $text
-      foreach ($node in $hierarchy.SelectNodes("//*[local-name()='Page' and contains(@name,'OneMark')]")) {
+      foreach ($node in $hierarchy.SelectNodes("//*[local-name()='Page' and contains(@name,'MarkdownAddIn')]")) {
         Write-Output ($node.GetAttribute('ID') + ' | ' + $node.GetAttribute('name'))
       }
     }

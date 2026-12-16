@@ -3,7 +3,7 @@ using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-namespace OneMarkAddIn;
+namespace MarkdownAddIn;
 
 internal sealed class ConversionResponse
 {
@@ -32,7 +32,7 @@ internal sealed class ConversionResponse
 /// </summary>
 internal sealed class ConverterHost : Form
 {
-    private const string VirtualHost = "onemark.local";
+    private const string VirtualHost = "markdownaddin.local";
 
     private readonly WebView2 _webView = new();
     private readonly TaskCompletionSource<bool> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -102,13 +102,13 @@ internal sealed class ConverterHost : Form
     {
         try
         {
-            var configured = Environment.GetEnvironmentVariable("ONEMARK_URL");
+            var configured = Environment.GetEnvironmentVariable("MARKDOWN_ADDIN_URL");
             string? distDir = null;
             if (string.IsNullOrWhiteSpace(configured)) distDir = ResolveDistDirectory();
 
             var userData = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "OneMark",
+                "MarkdownAddIn",
                 "WebView2");
             Directory.CreateDirectory(userData);
             Connect.Log("ConverterHost creating WebView2 environment");
@@ -124,7 +124,7 @@ internal sealed class ConverterHost : Form
 
             if (!string.IsNullOrWhiteSpace(configured))
             {
-                Connect.Log($"ConverterHost navigating ONEMARK_URL={configured}");
+                Connect.Log($"ConverterHost navigating MARKDOWN_ADDIN_URL={configured}");
                 core.Navigate(configured);
             }
             else

@@ -3,10 +3,10 @@ import { ONE_NAMESPACE } from './types'
 import { sourcesFromNodes, structureAnchor, type StructureRole } from './objectSync'
 
 /**
- * OneMark 主题中与 sample-page.xml 对应的数值。
+ * MarkdownAddIn 主题中与 sample-page.xml 对应的数值。
  * 这些值来自 default 主题的一份样本；更换主题时只需替换这里。
  */
-export interface OneMarkTheme {
+export interface MarkdownAddInTheme {
   fontFamily: string
   /** 正文行高与字号，写入 `one:OE/@style`。 */
   bodyStyle: string
@@ -16,7 +16,7 @@ export interface OneMarkTheme {
   codeTextColor: string
 }
 
-export const DEFAULT_THEME: OneMarkTheme = {
+export const DEFAULT_THEME: MarkdownAddInTheme = {
   fontFamily: "'Microsoft YaHei'",
   bodyStyle: "line-height:16pt;font-family:'Microsoft YaHei';\nfont-size:11.0pt",
   headingSizes: { 1: '22.0pt', 2: '19.25pt', 3: '16.5pt', 4: '14.0pt', 5: '12.0pt', 6: '11.0pt' },
@@ -43,7 +43,7 @@ export const QS = {
 } as const
 
 export interface BuildOptions {
-  theme?: OneMarkTheme
+  theme?: MarkdownAddInTheme
   /**
    * 为每个对象附带 `objectID` 的来源。默认不带（新页面）。
    * - 新页面自带 ID 会被 `UpdatePageContent` 拒绝（0x8004200E）；省略时 OneNote 自行补全 ID、作者与时间戳。
@@ -53,7 +53,7 @@ export interface BuildOptions {
   objectIds?: ObjectIdSource
 }
 
-/** 页面级样式表：OneMark 把主题里解析出的 CSS 规则存成这些 `one:Meta`。 */
+/** 页面级样式表：MarkdownAddIn 把主题里解析出的 CSS 规则存成这些 `one:Meta`。 */
 const PAGE_STYLE_META: Array<[string, string]> = [
   ['[omk-style-inline].omk .math-inline', 'color:automatic;font-size:11pt;background:none'],
   ['[omk-style-table].omk pre', 'block-background:#0d1117;spaceBetween:16.5;spaceAfter:8.8;spaceBefore:8.8'],
@@ -522,7 +522,7 @@ export function buildPageXml(nodes: MdNode[], options: PageXmlOptions): string {
     `<one:Title lang="${lang}"><one:OE${titleAttrs} alignment="left" quickStyleIndex="${QS.title}">${textRun(options.name)}</one:OE></one:Title>` +
     `<one:Outline${outlineAttrs}>` +
     `<one:Position x="36.0" y="122.400001525879" z="0"/><one:Size width="540.0" height="714.166259765625" isSetByUser="true"/>` +
-    meta('onemark', 'render') +
+    meta('markdownaddin', 'render') +
     '<one:Indents><one:Indent level="1" indent="22.0"/><one:Indent level="2" indent="22.0"/><one:Indent level="3" indent="22.0"/><one:Indent level="4" indent="22.0"/></one:Indents>' +
     `<one:OEChildren><one:ChildOELayout listSpacing="5.0" listAlignment="left"/>${body}</one:OEChildren>` +
     '</one:Outline></one:Page>'

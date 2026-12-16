@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace OneMarkAddIn;
+namespace MarkdownAddIn;
 
 /// <summary>
 /// Office add-in lifetime contract. This is a dual interface from the

@@ -1,6 +1,6 @@
 param(
   [string]$Source = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path,
-  [string]$Target = (Join-Path $env:LOCALAPPDATA 'OneMark\AddIn')
+  [string]$Target = (Join-Path $env:LOCALAPPDATA 'MarkdownAddIn\AddIn')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,8 +15,8 @@ if (-not [Environment]::Is64BitProcess) {
   throw 'Installer must run from 64-bit PowerShell to match the x64 OneNote COM host.'
 }
 
-if (-not (Test-Path -LiteralPath (Join-Path $Source 'OneMarkAddIn.dll'))) {
-  throw "Payload is incomplete: OneMarkAddIn.dll not found under $Source"
+if (-not (Test-Path -LiteralPath (Join-Path $Source 'MarkdownAddIn.dll'))) {
+  throw "Payload is incomplete: MarkdownAddIn.dll not found under $Source"
 }
 
 # Fresh install/upgrade: use a stable per-user directory so COM registration stays valid.
@@ -35,5 +35,5 @@ foreach ($name in @('register-addin.ps1', 'register-office-typelibs.ps1', 'unreg
 
 & (Join-Path $scriptTarget 'register-addin.ps1') -Root $Target
 
-Write-Output "OneMark add-in installed to $Target"
+Write-Output "MarkdownAddIn add-in installed to $Target"
 Write-Output 'Restart OneNote, then enable it under COM Add-ins if prompted.'

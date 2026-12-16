@@ -66,7 +66,7 @@ else {
 
 if (args.includes('--write')) {
   mkdirSync(`${root}/tmp`, { recursive: true })
-  const options = { pageId: '{00000000-0000-0000-0000-000000000000}{1}{B0}', name: 'OneMark React 回写测试', lang: 'zh-CN' }
+  const options = { pageId: '{00000000-0000-0000-0000-000000000000}{1}{B0}', name: 'MarkdownAddIn React 回写测试', lang: 'zh-CN' }
   const withIds = buildPageXml(nodes, { ...options, objectIds: ['{00000000-0000-0000-0000-000000000000}{1}{B0}'] })
   const withoutIds = buildPageXml(nodes, options)
   assertWellFormed('带 objectID 的页面', withIds)

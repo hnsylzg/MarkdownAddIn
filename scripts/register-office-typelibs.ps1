@@ -12,7 +12,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$script:JournalPath = Join-Path (Join-Path $env:LOCALAPPDATA 'OneMark') 'registered-typelibs.json'
+$script:JournalPath = Join-Path (Join-Path $env:LOCALAPPDATA 'MarkdownAddIn') 'registered-typelibs.json'
 
 function Set-UserRegistryValue {
   param([string]$Path, [string]$Name, [string]$Value)

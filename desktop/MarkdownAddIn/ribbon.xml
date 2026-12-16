@@ -2,8 +2,8 @@
 <customUI xmlns="http://schemas.microsoft.com/office/2009/07/customui">
   <ribbon>
     <tabs>
-      <tab id="OneMarkTab" label="Markdown">
-        <group id="OneMarkGroup" label="Markdown 原地转换">
+      <tab id="MarkdownAddInTab" label="Markdown">
+        <group id="MarkdownAddInGroup" label="Markdown 原地转换">
           <button id="RenderAll"
                   label="全部转换"
                   size="large"
@@ -29,7 +29,7 @@
                   screentip="把选中的渲染内容还原为 Markdown 源码"
                   supertip="只把当前选中的已转换内容原地还原为 Markdown 源码，其余页面内容保持不变。" />
         </group>
-        <group id="OneMarkFileGroup" label="Markdown 文件">
+        <group id="MarkdownAddInFileGroup" label="Markdown 文件">
           <button id="ImportMarkdownButton"
                   label="导入 Markdown"
                   size="large"

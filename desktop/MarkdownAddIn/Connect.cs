@@ -2,8 +2,9 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Win32;
 
-namespace OneMarkAddIn;
+namespace MarkdownAddIn;
 
 /// <summary>
 /// OneNote COM add-in entry point. ProgID/CLSID must stay stable so the
@@ -11,7 +12,7 @@ namespace OneMarkAddIn;
 /// </summary>
 [ComVisible(true)]
 [Guid("6B5D8C2E-9A44-4B7F-8C31-3D2E3F4A5B60")]
-[ProgId("OneMark.AddIn")]
+[ProgId("MarkdownAddIn.AddIn")]
 [ClassInterface(ClassInterfaceType.AutoDispatch)]
 public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
 {
@@ -21,29 +22,22 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
     private static int _actionBusy;
     private static Thread? _uiThread;
     private static SynchronizationContext? _uiContext;
-    private static OneMarkBridge? _bridge;
+    private static MarkdownAddInBridge? _bridge;
     private static ConverterHost? _converter;
     private static int _shutdownStarted;
 
     private static readonly string LogPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "OneMark",
+        "MarkdownAddIn",
         "addin.log");
 
-    private static readonly string SettingsPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "OneMark",
-        "settings.json");
-
-    private sealed class AddInSettings
-    {
-        public string? LastImportDirectory { get; set; }
-        public string? LastExportDirectory { get; set; }
-    }
+    private const string SettingsRegistryPath = @"Software\MarkdownAddIn\Settings";
+    private const string LastImportDirectoryValue = "LastImportDirectory";
+    private const string LastExportDirectoryValue = "LastExportDirectory";
 
     static Connect()
     {
-        // DllHost 代理进程不会读取 OneMarkAddIn.dll.config 的绑定重定向，
+        // DllHost 代理进程不会读取 MarkdownAddIn.dll.config 的绑定重定向，
         // 这里按简单名从加载项目录兜底解析 System.Text.Json 等依赖的较新版本。
         AppDomain.CurrentDomain.AssemblyResolve += ResolveDependency;
         Log("Connect loaded");
@@ -92,7 +86,7 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
     {
         Log($"GetCustomUI({RibbonID})");
         // OneNote passes "Microsoft.OneNote"; the same XML works for all hosts.
-        using var stream = typeof(Connect).Assembly.GetManifestResourceStream("OneMarkAddIn.ribbon.xml")
+        using var stream = typeof(Connect).Assembly.GetManifestResourceStream("MarkdownAddIn.ribbon.xml")
             ?? throw new InvalidOperationException("加载项程序集里没有嵌入 ribbon.xml");
         using var reader = new StreamReader(stream, Encoding.UTF8);
         return reader.ReadToEnd();
@@ -148,14 +142,14 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
         sb.AppendLine($"thread={Thread.CurrentThread.ManagedThreadId} apt={Thread.CurrentThread.GetApartmentState()} sync={SynchronizationContext.Current?.GetType().Name ?? "null"}");
         try
         {
-            var bridge = new OneMarkBridge();
+            var bridge = new MarkdownAddInBridge();
             sb.AppendLine("bridge ok");
             sb.AppendLine(bridge.GetActivePageForConversion(false));
         }
         catch (Exception ex)
         {
             sb.AppendLine($"error={ex}");
-            sb.AppendLine(OneMarkBridge.LastErrorDetail);
+            sb.AppendLine(MarkdownAddInBridge.LastErrorDetail);
         }
         return sb.ToString();
     }
@@ -238,7 +232,7 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
             })
             {
                 IsBackground = true,
-                Name = "OneMark UI",
+                Name = "MarkdownAddIn UI",
             };
             thread.SetApartmentState(ApartmentState.STA);
             thread.Start();
@@ -269,8 +263,8 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
                 catch (Exception ex)
                 {
                     Log($"Action {action} error: {ex}");
-                    if (!string.IsNullOrEmpty(OneMarkBridge.LastErrorDetail))
-                        Log($"Action {action} detail: {OneMarkBridge.LastErrorDetail}");
+                    if (!string.IsNullOrEmpty(MarkdownAddInBridge.LastErrorDetail))
+                        Log($"Action {action} detail: {MarkdownAddInBridge.LastErrorDetail}");
                     ShowMessage(ex.Message, MessageBoxIcon.Error);
                 }
                 finally
@@ -309,7 +303,7 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
             Log($"Action importMarkdown file={importPath} title={importTitle} chars={importedMarkdown.Length}");
         }
 
-        var bridge = _bridge ??= new OneMarkBridge();
+        var bridge = _bridge ??= new MarkdownAddInBridge();
         var includeSelection = action == "renderSelection" || action == "restoreSelection";
         var snapshot = ParseSnapshot(bridge.GetActivePageForConversion(includeSelection));
         if (includeSelection && string.IsNullOrWhiteSpace(snapshot.SelectionXml))
@@ -378,37 +372,30 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
         return owner != IntPtr.Zero ? dialog.ShowDialog(new ForegroundWindowOwner(owner)) : dialog.ShowDialog();
     }
 
-    private sealed class AddInSettingsStore
+    private static string? ReadDirectorySetting(string name)
     {
-        public static AddInSettings Load()
+        try
         {
-            try
-            {
-                if (File.Exists(SettingsPath))
-                {
-                    var settings = JsonSerializer.Deserialize<AddInSettings>(File.ReadAllText(SettingsPath, Encoding.UTF8));
-                    if (settings != null) return settings;
-                }
-            }
-            catch (Exception ex)
-            {
-                Log($"Load settings warning: {ex.Message}");
-            }
-            return new AddInSettings();
+            using var key = Registry.CurrentUser.OpenSubKey(SettingsRegistryPath);
+            return key?.GetValue(name) as string;
         }
-
-        public static void Save(AddInSettings settings)
+        catch (Exception ex)
         {
-            try
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
-                var json = JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true });
-                File.WriteAllText(SettingsPath, json, new UTF8Encoding(false));
-            }
-            catch (Exception ex)
-            {
-                Log($"Save settings warning: {ex.Message}");
-            }
+            Log($"Read setting warning: {ex.Message}");
+            return null;
+        }
+    }
+
+    private static void SaveDirectorySetting(string name, string value)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(SettingsRegistryPath);
+            key?.SetValue(name, value, RegistryValueKind.String);
+        }
+        catch (Exception ex)
+        {
+            Log($"Save setting warning: {ex.Message}");
         }
     }
 
@@ -421,7 +408,8 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
 
     private static string? PickImportFile()
     {
-        var settings = AddInSettingsStore.Load();
+        var lastImport = ReadDirectorySetting(LastImportDirectoryValue);
+        var lastExport = ReadDirectorySetting(LastExportDirectoryValue);
         using var dialog = new OpenFileDialog
         {
             Title = "导入 Markdown",
@@ -430,22 +418,22 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
             Multiselect = false,
             RestoreDirectory = true,
         };
-        var initialDir = ResolveInitialDirectory(settings.LastImportDirectory, settings.LastExportDirectory);
+        var initialDir = ResolveInitialDirectory(lastImport, lastExport);
         if (!string.IsNullOrWhiteSpace(initialDir)) dialog.InitialDirectory = initialDir;
         if (ShowFileDialog(dialog) != DialogResult.OK) return null;
         var directory = Path.GetDirectoryName(dialog.FileName);
         if (!string.IsNullOrWhiteSpace(directory) && Directory.Exists(directory)
-            && !string.Equals(directory, settings.LastImportDirectory, StringComparison.OrdinalIgnoreCase))
+            && !string.Equals(directory, lastImport, StringComparison.OrdinalIgnoreCase))
         {
-            settings.LastImportDirectory = directory;
-            AddInSettingsStore.Save(settings);
+            SaveDirectorySetting(LastImportDirectoryValue, directory);
         }
         return dialog.FileName;
     }
 
     private static string? PickExportFile(string suggestedName)
     {
-        var settings = AddInSettingsStore.Load();
+        var lastExport = ReadDirectorySetting(LastExportDirectoryValue);
+        var lastImport = ReadDirectorySetting(LastImportDirectoryValue);
         using var dialog = new SaveFileDialog
         {
             Title = "导出 Markdown",
@@ -456,15 +444,14 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
             RestoreDirectory = true,
             FileName = suggestedName + ".md",
         };
-        var initialDir = ResolveInitialDirectory(settings.LastExportDirectory, settings.LastImportDirectory);
+        var initialDir = ResolveInitialDirectory(lastExport, lastImport);
         if (!string.IsNullOrWhiteSpace(initialDir)) dialog.InitialDirectory = initialDir;
         if (ShowFileDialog(dialog) != DialogResult.OK) return null;
         var directory = Path.GetDirectoryName(dialog.FileName);
         if (!string.IsNullOrWhiteSpace(directory) && Directory.Exists(directory)
-            && !string.Equals(directory, settings.LastExportDirectory, StringComparison.OrdinalIgnoreCase))
+            && !string.Equals(directory, lastExport, StringComparison.OrdinalIgnoreCase))
         {
-            settings.LastExportDirectory = directory;
-            AddInSettingsStore.Save(settings);
+            SaveDirectorySetting(LastExportDirectoryValue, directory);
         }
         return dialog.FileName;
     }

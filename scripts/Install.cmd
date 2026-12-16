@@ -6,4 +6,4 @@ for %%i in ("%~dp0.") do set "SRC=%%~fi"
 "%PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\install-addin.ps1" -Source "%SRC%"
 if errorlevel 1 exit /b 1
 echo.
-echo OneMark add-in installed. Restart OneNote to load it.
+echo MarkdownAddIn add-in installed. Restart OneNote to load it.

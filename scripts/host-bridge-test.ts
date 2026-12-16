@@ -2,7 +2,7 @@
  * WebView2 桌面宿主契约测试（不进入打包产物）。
  *   npx tsx scripts/host-bridge-test.ts
  *
- * 用一个内存中的假 oneMarkBridge 验证 src/host/onenoteHost.ts 的方法绑定与 JSON 解析。
+ * 用一个内存中的假 markdownAddInBridge 验证 src/host/onenoteHost.ts 的方法绑定与 JSON 解析。
  */
 import assert from 'node:assert/strict'
 import { WebView2Host } from '../src/host/onenoteHost'

@@ -79,7 +79,7 @@ export async function renderMermaid(source: string): Promise<MermaidImage | null
       })
       initialized = true
     }
-    const { svg } = await mermaid.render(`onemark-mermaid-${Date.now()}-${renderCounter++}`, source)
+    const { svg } = await mermaid.render(`markdownaddin-mermaid-${Date.now()}-${renderCounter++}`, source)
     const natural = mermaidSvgSize(svg)
     const display = mermaidDisplaySize(natural.width, natural.height)
     if (typeof document === 'undefined' || typeof Image === 'undefined') {

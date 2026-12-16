@@ -23,7 +23,7 @@ const root = fileURLToPath(new URL('..', import.meta.url))
 const tmp = path.join(root, 'tmp')
 const helper = path.join(root, 'scripts', 'onenote-com-helper.ps1')
 const marker = path.join(tmp, 'e2e-lifecycle.page')
-const pageName = 'OneMark 端到端增量回写测试'
+const pageName = 'MarkdownAddIn 端到端增量回写测试'
 
 const parse: ParseXml = (xml) =>
   new JSDOM(xml, { contentType: 'application/xml' }).window.document as unknown as Document
@@ -82,7 +82,7 @@ function flattenTopLevelLists(xml: string): string {
   return new dom.window.XMLSerializer().serializeToString(doc)
 }
 
-const initialMarkdown = `# OneMark 端到端测试
+const initialMarkdown = `# MarkdownAddIn 端到端测试
 
 第一段：原始内容 A。
 
@@ -101,7 +101,7 @@ b = 2
 $$ x^2 + y^2 = z^2 $$
 `
 
-const editedMarkdown = `# OneMark 端到端测试
+const editedMarkdown = `# MarkdownAddIn 端到端测试
 
 第一段：原始内容 A。
 
@@ -203,7 +203,7 @@ try {
     '',
     '结尾段落',
   ].join('\n')
-  const migrationName = 'OneMark 列表迁移测试'
+  const migrationName = 'MarkdownAddIn 列表迁移测试'
   migrationPageId = await com('create')
   assert.ok(migrationPageId, 'OneNote 没有返回迁移测试页 ID')
   const migrationNodes = await markdownToNodes(migrationMarkdown)

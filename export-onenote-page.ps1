@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$outFile = 'C:\Users\lzg\CodeBuddy\OneMark\sample-page.xml'
+$outFile = 'C:\Users\lzg\CodeBuddy\MarkdownAddIn\sample-page.xml'
 
 $app = New-Object -ComObject OneNote.Application
 try {

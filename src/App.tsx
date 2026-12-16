@@ -32,7 +32,7 @@ const SAMPLE_MARKDOWN = `Markdown
 ### 三级标题：代码块与表格
 
 \`\`\`python
-def hello_onemark(name: str) -> str:
+def hello_markdownaddin(name: str) -> str:
     # 测试语法高亮与单格表格容器
     return f"Hello, {name}!"
 \`\`\`
@@ -257,13 +257,13 @@ export default function App() {
     }
     const onLoadSource = () => void loadFromOneNote()
     const onRenderWrite = () => void renderAndWrite()
-    window.addEventListener('onemark:active-page-changed', onActivePageChanged)
-    window.addEventListener('onemark:load-source', onLoadSource)
-    window.addEventListener('onemark:render-write', onRenderWrite)
+    window.addEventListener('markdownaddin:active-page-changed', onActivePageChanged)
+    window.addEventListener('markdownaddin:load-source', onLoadSource)
+    window.addEventListener('markdownaddin:render-write', onRenderWrite)
     return () => {
-      window.removeEventListener('onemark:active-page-changed', onActivePageChanged)
-      window.removeEventListener('onemark:load-source', onLoadSource)
-      window.removeEventListener('onemark:render-write', onRenderWrite)
+      window.removeEventListener('markdownaddin:active-page-changed', onActivePageChanged)
+      window.removeEventListener('markdownaddin:load-source', onLoadSource)
+      window.removeEventListener('markdownaddin:render-write', onRenderWrite)
     }
   }, [loadFromOneNote, renderAndWrite])
 

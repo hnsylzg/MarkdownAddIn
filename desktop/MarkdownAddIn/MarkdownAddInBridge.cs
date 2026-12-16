@@ -4,10 +4,10 @@ using System.Xml;
 using System.Xml.Linq;
 using OneNote = Microsoft.Office.Interop.OneNote;
 
-namespace OneMarkAddIn;
+namespace MarkdownAddIn;
 
 /// <summary>
-/// WebView2 注入对象：前端通过 window.chrome.webview.hostObjects.oneMarkBridge 调用。
+/// WebView2 注入对象：前端通过 window.chrome.webview.hostObjects.markdownAddInBridge 调用。
 /// 每个方法都返回 JSON 字符串：成功返回页面/列表，失败返回 { "error": "中文说明" }，
 /// 与 src/host/onenoteHost.ts 的 decode() 约定一致。
 ///
@@ -19,7 +19,7 @@ namespace OneMarkAddIn;
 [ComVisible(true)]
 [Guid("9D3A2C41-6F7B-4E58-9A10-2B3C4D5E6F70")]
 [ClassInterface(ClassInterfaceType.AutoDual)]
-public sealed class OneMarkBridge
+public sealed class MarkdownAddInBridge
 {
     private const string DefaultPageName = "Markdown 回写测试";
     private const int RpcCallRejected = unchecked((int)0x80010001);

@@ -5,4 +5,4 @@ if exist "%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe" set "PS=
 "%PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\uninstall-addin.ps1"
 if errorlevel 1 exit /b 1
 echo.
-echo OneMark add-in uninstalled. Restart OneNote.
+echo MarkdownAddIn add-in uninstalled. Restart OneNote.
