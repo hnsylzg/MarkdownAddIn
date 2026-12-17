@@ -1,5 +1,7 @@
 # OneMark 反向工程规格说明
 
+> 说明：第 1–7 节为原版 OneMark 的逆向分析历史记录；第 8–9 节为当前 MarkdownAddIn 实现的实测与说明。页面内 `omk-*` 元数据前缀因兼容已有页面而保留。
+
 分析对象：本机安装的 OneMark（Neux.OneMark）OneNote 插件，版本 1.0.2.0。  
 分析方法：REA 7.1.0 MCP（`rea-dotnet-static` 托管静态分析提供方）+ 本地只读文件/注册表检查 + 官方文档交叉验证。  
 分析日期：2026-12-16。
@@ -212,7 +214,7 @@ REA 报告 `metadata.status = partial`：`Module` 和 `Assembly` 表各有 2 行
 ### 8.2 OneNote 会规范化/保留的内容
 
 - 自动补全：`objectID`、`author`/`authorInitials`、`lastModifiedBy`、`creationTime`、`lastModifiedTime`、页面 `dateTime`/`pageLevel`，以及任务 `<one:Tag>` 的 `completionDate`。
-- 原样保留：`omk-source`、`omk-type`、页面级主题样式 `Meta`、`<one:Meta name="onemark" content="render"/>`、代码/引用所用的无边框单格 `one:Table`、以及 `<one:T>` 内的 CDATA。
+- 原样保留：`omk-source`、`omk-type`、页面级主题样式 `Meta`、`<one:Meta name="markdownaddin" content="render"/>`、代码/引用所用的无边框单格 `one:Table`、以及 `<one:T>` 内的 CDATA。
 - temml 生成的 MathML 放在 `<!--[if mathML]>...<![endif]-->` 条件注释内可被接受，包括开头隐藏 TeX 源码的 `<mtext>$$<base64></mtext>`。
 - `0x8004200E` 表示 XML 内容被 OneNote 判为无效；本次触发原因是自带 `objectID`。
 
@@ -221,14 +223,14 @@ REA 报告 `metadata.status = partial`：`Module` 和 `Assembly` 表各有 2 行
 - `src/core/xmlBuilder.ts`：默认不生成 `objectID`；`ObjectIdPlan` 按源码键、结构锚点键与剩余结构池分配 ID；`buildPageXml({ objectIds })` 同时兼容旧的“按文档顺序传数组”接口。代码块/引用块/表格与 Mermaid Image 的结构对象在生成时附带锚点。
 - `src/core/objectSync.ts`：`indexExistingPage()` 建立 `objectID` ↔ `omk-source` 以及 `objectID` ↔ 结构锚点映射；`alignSourceIds()` 做精确匹配 + LCS/邻接/相似度对齐；`createSyncPlan()` 产出含 `bySource`/`byAnchor`/`structural` 的计划。
 - `src/App.tsx`：“新建测试页并回写”走无 ID 路径；“原地更新当前页面”先读回页面，再调用 `createSyncPlan()` 后写入。
-- `src/host/onenoteHost.ts`：`WebView2Host` / `MessageBridgeHost` 已绑定桌面桥接，`decode()` 会把宿主返回的 `{error}` 转成前端错误；`createDefaultHost()` 优先选 WebView2 注入对象，可用 `oneMarkHostMode='message'` 切到 postMessage 桥接，未注入时退回本地样本。
-- `desktop/OneMarkAddIn/OneMarkBridge.cs`：`OneMarkBridge` 基于强类型 OneNote PIA 暴露 `GetActivePageXml` / `UpdateActivePage` / `CreateTestPage` 三个桌面专用接口及四个基础接口；由加载项内嵌 WebView2 注入 `oneMarkBridge` 并加载 `dist/index.html`。参数校验与 COM 异常统一以中文 JSON 错误返回。
+- `src/host/onenoteHost.ts`：`WebView2Host` / `MessageBridgeHost` 已绑定桌面桥接，`decode()` 会把宿主返回的 `{error}` 转成前端错误；`createDefaultHost()` 优先选 WebView2 注入对象，可用 `markdownAddInHostMode='message'` 切到 postMessage 桥接，未注入时退回本地样本；事件名为 `markdownaddin:*`，本地样本键为 `markdownaddin.page.*`。
+- `desktop/MarkdownAddIn/MarkdownAddInBridge.cs`：`MarkdownAddInBridge` 基于强类型 OneNote PIA 提供活动页读取、`GetImportTargetSection`（空分区导入也可用）、新建/写入页面、`NavigateToPage` 切换页面等接口；`Connect` 在后台 UI 线程直接调用它完成转换/导入/导出，参数校验与 COM 异常统一以中文 JSON 错误返回。
 - `src/App.tsx`：`Ctrl+Enter` 读回活动页 → `createSyncPlan` → `buildPageXml` → `WriteActivePage` 原地回写；`Ctrl+,` 从选区/整页还原源码；在 window 捕获阶段拦截纯 Ctrl/Meta 组合，避免被 CodeMirror keymap 消费。状态栏补充宿主模式、活动页标题、同步状态和“未回写变更”提示。
-- `scripts/host-tools.mjs`：`npm run build:addin` 构建前端并编译加载项；`npm run package:addin` 生成 MSI 安装包；`npm run addin:register` / `addin:unregister` 完成当前用户注册与卸载。
-- `desktop/OneMarkAddIn/`：x64 .NET Framework 4.6.2 COM 加载项工程，包含 `OneMarkBridge.cs`；`Connect` 实现 `IDTExtensibility2` / `IRibbonExtensibility`，`ribbon.xml` 提供功能区按钮，内嵌 WebView2 窗口加载加载项同目录的 `dist/index.html` 并每秒轮询活动页。`npm run build:addin` 同时复制前端资源到加载项输出目录；`npm run addin:register` / `addin:unregister` 负责当前用户 COM 与 OneNote AddIns 注册。
-- `scripts/e2e-onenote.ts` + `scripts/onenote-com-helper.ps1`：真实 OneNote 生命周期实测（创建独立测试页 → 初始写入 → 修改/插入/删除/改代码块与公式 → 原地更新 → 读回还原 → 复用 9 个 objectID、源码对象 9→9、无旧节点残留 → 删除测试页）。实测暴露并修复了 `xmlBuilder.listItemXml` 中列表项 `Meta`/`List` 顺序违反 OneNote 2013 schema 的问题，以及标题样式里字符引用被二次转义的问题。
+- `scripts/host-tools.mjs`：`npm run build:addin` 构建前端并编译加载项；`npm run package:addin` 生成 MSI 安装包；`npm run addin:register` / `addin:unregister` 完成当前用户注册与卸载；产物与 ProgID 均使用 `MarkdownAddIn` 命名。
+- `desktop/MarkdownAddIn/`：x64 .NET Framework 4.6.2 COM 加载项工程，包含 `MarkdownAddInBridge.cs`；`Connect` 实现 `IDTExtensibility2` / `IRibbonExtensibility`，`ribbon.xml` 提供功能区按钮，隐藏转换宿主 `ConverterHost` 加载 `dist/converter.html`（虚拟主机 `markdownaddin.local`）。`npm run build:addin` 同时复制前端资源到加载项输出目录；`npm run addin:register` / `addin:unregister` 负责当前用户 COM 与 OneNote AddIns 注册。最近文件目录保存在 `HKCU\Software\MarkdownAddIn\Settings`。
+- `scripts/e2e-onenote.ts` + `scripts/onenote-com-helper.ps1`：真实 OneNote 生命周期实测（创建独立测试页 → 初始写入 → 修改/插入/删除/改代码块与公式 → 原地更新 → 读回还原 → 复用 9 个 objectID、源码对象 9→9、无旧节点残留 → 旧版扁平列表页面迁移 → 删除测试页）。实测暴露并修复了 `xmlBuilder.listItemXml` 中列表项 `Meta`/`List` 顺序违反 OneNote 2013 schema 的问题，以及标题样式里字符引用被二次转义的问题。
 - 容错：C# 桥接把 COM 错误码（如 `0x8004200E`）映射为中文提示，并在写入前比对 `lastModifiedTime` 拦截过期页面；前端状态栏直接显示完整中文原因，异常不再静默。
-- `scripts/roundtrip.ts`：验证 `sample-page.xml` → Markdown → XML → Markdown 的无损性，并生成三种实验输入（无 ID、带自造 ID、复用读回 ID）。
+- `scripts/roundtrip.ts`：验证 `sample-page.xml` → Markdown → XML → Markdown 的无损性（不一致时直接报错退出），并生成三种实验输入（无 ID、带自造 ID、复用读回 ID）。
 - `scripts/sync-test.ts`：`npx tsx scripts/sync-test.ts`，验证插入/改写/删除、列表/代码行改写，以及整块替换时结构锚点 ID 的稳定性。
 - `scripts/complex-test.ts`：嵌套列表/任务混排、多行代码缩进与特殊字符、行内/块级公式、表格特殊字符和 Mermaid 的写入→读回→还原一致性。
 
@@ -260,3 +262,18 @@ REA 报告 `metadata.status = partial`：`Module` 和 `Assembly` 表各有 2 行
 - XML 形态：`<one:OE>` 上写 `<one:Meta name="omk-source" .../>` 与 `<one:Meta name="omk-type" content="mermaid"/>`，内部为 `<one:Image><one:Size .../><one:Data>base64</one:Data></one:Image>`；渲染未完成时写入 1×1 透明 PNG 占位，源码始终保留。
 - 解析器读回该节点并还原为 ` ```mermaid ` 围栏块，实现图表可二次编辑；`objectSync` 将 Mermaid 源码纳入按源码匹配 objectID 的范围。
 - 浏览器实测：mermaid 12.4.1 渲染为 PNG（约 10–13 KB / 简单流程图），控制台零错误。`/node_modules/.vite` 之外通过动态 import 拆分为独立 chunk，不影响主包初始加载。
+
+### 9.4 导入/导出、导航与设置
+
+- 导入 Markdown 使用多选 `OpenFileDialog`，逐个文件读取 UTF-8、转换并在当前分节新建页面写入；单个文件失败不影响其他文件，结束后汇总成功/失败数量。
+- 导入不依赖当前页快照：先通过 `GetImportTargetSection` 取当前分节（空分区没有页面时也可用），转换页使用一个空页面壳获取默认语言；`CreatePage` 后再写入新页面。
+- 批量导入完成后调用 `NavigateToPage` 切换到最后一个成功导入的页面。
+- 导入/导出最近目录分别保存在注册表 `HKCU\Software\MarkdownAddIn\Settings` 的 `LastImportDirectory` / `LastExportDirectory`，对话框打开时优先使用上次目录；卸载脚本清理该键。
+- 程序统一使用 MarkdownAddIn 命名：ProgID `MarkdownAddIn.AddIn`、程序集 `MarkdownAddIn.dll`、安装目录 `%LocalAppData%\MarkdownAddIn\AddIn`、日志/WebView2/Typelib 日志位于 `%LocalAppData%\MarkdownAddIn\`。
+
+### 9.5 代码块/引用块内边距与行距
+
+- 代码块和引用块都使用无边框单格 `one:Table`：`one:Cell/@shadingColor` 提供背景色，外层 `one:OE` 的 `spaceBefore/spaceAfter="8.8"` 控制块外侧间距。
+- 单元格内部上下留白不是通过 XML 的 cell padding 设置（OneNote 页面 XML 不提供该属性；实测 `Cell style padding/margin`、`ChildOELayout spaceBefore/spaceAfter`、代码行 `spaceBefore/spaceAfter` 均无效）；视觉上边距略大于下边距是 OneNote 行盒 ascent/descent 字体度量导致的，原版 OneMark 同样如此。
+- 代码块行距由每个代码行 `one:OE/@spaceBetween="16.0"` 显式控制（约 16pt）；省略该属性时 OneNote 采用约 12pt 的默认单倍行距。
+- 若强行用隐藏占位行补内边距，需要解析器过滤并处理同步/选区副作用，当前未采用。

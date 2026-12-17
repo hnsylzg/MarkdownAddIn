@@ -8,6 +8,8 @@
 
 - 在 OneNote 功能区添加 **Markdown** 选项卡，提供全部转换、全部还原、转换选区、还原选区、导入 Markdown、导出 Markdown 六个操作。
 - 支持标题、段落、行内样式、链接、列表与任务列表、引用块、表格、代码块（语法高亮）、行内/块级数学公式和 Mermaid 图表。
+- 导入 Markdown 支持一次选择多个文件批量导入、在没有任何页面的空分区导入，导入完成后自动切换到最后一个导入的页面。
+- 导入/导出文件对话框会记住上次使用的目录（保存在当前用户注册表，不额外写配置文件）。
 - 整页转换时复用现有 `objectID`，保持 OneNote 页面结构稳定。
 - 选区转换支持同一层级的连续内容块，也支持首尾段落的局部文字选区。
 - 全程不弹出独立编辑器窗口，转换宿主窗口位于屏幕外，不抢占 OneNote 焦点。
@@ -93,7 +95,7 @@ MSI 使用 WiX 5 生成，工具版本固定在仓库的 `.config/dotnet-tools.j
 dotnet tool restore
 ```
 
-安装器会把文件安装到当前用户的本地应用数据目录，并直接写入 `HKCU` 注册表完成 COM 与 OneNote 加载项注册，不调用 `regsvr32`，也不需要管理员权限。针对 Click-to-Run Office 虚拟化 TypeLib 的问题，安装/卸载时会通过隐藏脚本补齐或清理当前用户下缺失的 TypeLib 注册项，不会覆盖其他软件的注册信息。
+安装器会把文件安装到当前用户的本地应用数据目录 `%LocalAppData%\MarkdownAddIn\AddIn`，并直接写入 `HKCU` 注册表完成 COM 与 OneNote 加载项注册（ProgID `MarkdownAddIn.AddIn`、类 `MarkdownAddIn.Connect`），不调用 `regsvr32`，也不需要管理员权限。针对 Click-to-Run Office 虚拟化 TypeLib 的问题，安装/卸载时会通过隐藏脚本补齐或清理当前用户下缺失的 TypeLib 注册项，不会覆盖其他软件的注册信息。
 
 未签名的 `.msi` 与加载项程序集可能被部分杀毒软件启发式误报。如遇报警，请先记录文件名与病毒名，再用 `SHA256SUMS.txt` 与源码核对，确认是本仓库产物后再决定是否加白名单或提交误报。
 
@@ -123,7 +125,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\unregister-addin.ps1
 
 卸载脚本会删除上述当前用户的 COM、加载项注册项。完整卸载脚本 `scripts/uninstall-addin.ps1` 还会清理 TypeLib 注册项并删除安装目录中的文件。
 
-WebView2 用户数据目录固定在当前用户本地应用数据目录下，不会写入安装目录。加载项运行日志写入本地应用数据目录的 `addin.log`；“导入 Markdown / 导出 Markdown”最近使用的目录记录在当前用户注册表 `HKCU\Software\MarkdownAddIn\Settings`（`LastImportDirectory` / `LastExportDirectory`），下次打开文件对话框会回到该目录，不额外写配置文件。
+WebView2 用户数据目录固定在 `%LocalAppData%\MarkdownAddIn\WebView2`，不会写入安装目录。加载项运行日志写入 `%LocalAppData%\MarkdownAddIn\addin.log`，TypeLib 注册日志写入 `%LocalAppData%\MarkdownAddIn\registered-typelibs.json`；“导入 Markdown / 导出 Markdown”最近使用的目录记录在当前用户注册表 `HKCU\Software\MarkdownAddIn\Settings`（`LastImportDirectory` / `LastExportDirectory`），下次打开文件对话框会回到该目录，不额外写配置文件。
 
 ## 在 OneNote 中启用与验证
 
@@ -135,7 +137,7 @@ WebView2 用户数据目录固定在当前用户本地应用数据目录下，�
 6. 新建页面并输入一段 Markdown 源码，点击 **全部转换**，确认页面变为 OneNote 排版内容且没有重复追加。
 7. 点击 **全部还原**，确认页面恢复为 Markdown 源码；修改源码后再次点击 **全部转换**，确认页面结构稳定。
 8. 测试选区操作：选中部分源码点击 **转换选区**，再选中渲染结果点击 **还原选区**。
-9. 打开已有页面点击 **导出 Markdown**，确认可保存为 `.md` 文件；再用 **导入 Markdown** 导入该文件，确认当前页面保持不变，并在同一分节出现以文件主文件名命名的渲染页面。
+9. 打开已有页面点击 **导出 Markdown**，确认可保存为 `.md` 文件；再用 **导入 Markdown** 选择一个或多个文件（也可在新建的空分区里测试），确认当前页面保持不变，在同一分节出现以文件主文件名命名的渲染页面，并自动切换到最后一个导入的页面。
 10. 验证卸载：在“应用和功能”中卸载 **MarkdownAddIn**，或运行 `npm run addin:unregister`，重启 OneNote 后选项卡应消失；MSI 卸载后安装目录也应移除。
 
 ## 开发与调试
@@ -153,7 +155,7 @@ npm run dev
 默认情况下，加载项从程序集同目录的 `dist/converter.html` 加载隐藏转换页。调试前端时可以让转换页直接加载 Vite 开发服务器：
 
 1. 运行 `npm run dev`；
-2. 设置 `desktop/` 下加载项源码中 `ConverterHost` 读取的前端地址环境变量为 `http://127.0.0.1:5173/converter.html`；
+2. 设置环境变量 `MARKDOWN_ADDIN_URL=http://127.0.0.1:5173/converter.html`；
 3. 启动 OneNote 触发功能区操作，转换页将使用 Vite 热更新版本。
 
 正常安装发布版不需要设置该变量，会自动使用随包部署的 `dist/converter.html`。
@@ -162,12 +164,19 @@ npm run dev
 
 ```powershell
 npm test           # 桥接契约、转换页消息、同步计划、复杂排版、往返还原、原地转换、全局快捷键
-npm run test:e2e   # 真实 OneNote COM 端到端：建页→增量更新→校验→删页
+npm run test:e2e   # 真实 OneNote COM 端到端：建页→增量更新→校验→旧版列表迁移→删页
 ```
 
 - `npm run build` 只做类型检查和前端打包。
 - 端到端测试需要本机已打开 64 位 OneNote 桌面版，并在结束后删除测试页。
-- 另有 `scripts/inplace-test.ts` 用于验证整页/选区原地转换与导入导出的纯 XML 往返逻辑。
+- 另有 `scripts/inplace-test.ts` 用于验证整页/选区原地转换与导入导出的纯 XML 往返逻辑，包括列表挂在标题/代码/引用/表格/公式后的选区还原、空分区导入占位页等场景。
+- `scripts/roundtrip.ts` 在 Markdown → XML → Markdown 不一致时会直接报错退出；`scripts/sync-test.ts` 额外验证开头列表容器锚定与复用。
+
+## 已知 OneNote 排版限制
+
+- 顶层列表项会挂在前一个内容块 OE 的 `one:OEChildren` 中（没有前驱块时退回 `omk-type="list"` 容器），比正文深一层以避免列表符号悬挂；任务列表的 `one:Tag` 复选框与其他列表项同组时按 OneNote 原生规则排布，和手动输入一致。
+- 代码块/引用块的深色/浅色背景来自单格表格单元格，单元格内部上下留白和其中文字与背景边缘的视觉差异主要由 OneNote 行盒与字体度量决定；页面 XML 没有可用的单元格 padding 属性，不宜用隐藏占位行强行补丁。
+- 代码块行距由代码行 `one:OE` 的 `spaceBetween="16.0"` 显式控制；省略时 OneNote 采用约 12pt 的字体默认行距，显式 16.0 约 16pt。
 
 ## 主要目录
 
@@ -175,7 +184,7 @@ npm run test:e2e   # 真实 OneNote COM 端到端：建页→增量更新→校�
 - `src/converter.ts` / `converter.html`：无界面转换页，由加载项在隐藏 WebView2 中加载。
 - `src/App.tsx` / `index.html`：本地样本预览界面。
 - `src/host/onenoteHost.ts`：宿主通信类型与实现。
-- `desktop/`：OneNote COM 加载项源码，包含功能区定义、内嵌 WebView2 转换宿主、COM 桥接与 OneNote 读写逻辑。
+- `desktop/MarkdownAddIn/`：OneNote COM 加载项源码，包含功能区定义、内嵌 WebView2 转换宿主、COM 桥接与 OneNote 读写逻辑。
 - `scripts/host-tools.mjs`：加载项构建、MSI 打包与注册/卸载命令。
 - `scripts/`：注册脚本、端到端测试、同步/复杂排版/往返/快捷键等测试脚本。
 
@@ -183,5 +192,5 @@ npm run test:e2e   # 真实 OneNote COM 端到端：建页→增量更新→校�
 
 - **功能区没有 Markdown 选项卡**：确认已注册加载项、OneNote 为 64 位桌面版，并完全退出 OneNote 后重启；可在“COM 加载项”对话框确认 **Markdown** 已勾选。
 - **提示转换页加载失败或缺少 `dist/converter.html`**：确认已安装 WebView2 Runtime，并重新执行 `npm run build:addin`。
-- **转换报错**：查看本地应用数据目录下的 `addin.log` 获取详细日志；常见原因是当前没有打开活动页面、选区不连续、选区不含已渲染内容，或页面处于不可转换状态。
+- **转换报错**：查看 `%LocalAppData%\MarkdownAddIn\addin.log` 获取详细日志；常见原因是当前没有打开活动页面、选区不连续、选区不含已渲染内容，或页面处于不可转换状态。
 - **MSI 安装失败或被安全软件拦截**：确认系统为 64 位、OneNote 为 64 位，并参考上文 `SHA256SUMS.txt` 校验与误报说明。
