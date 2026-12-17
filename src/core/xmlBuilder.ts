@@ -343,7 +343,7 @@ function nodeXml(node: NonListMdNode, opts: BuildOptions, ids: ObjectIds, extraC
       const own = objectAttrs(ids, undefined, { role: 'code', source })
       const table = singleCellTable(ids, theme.codeBackground, '1280.0', source, () =>
         node.lines
-          .map((line) => `<one:OE${objectAttrs(ids, line.source)} alignment="left" spaceBetween="16.0" quickStyleIndex="${QS.code}">${textContent(line.source, line.html || `<span style="color:${theme.codeTextColor}"></span>`)}</one:OE>`)
+          .map((line) => `<one:OE${objectAttrs(ids, line.source)} alignment="left" spaceBetween="14.0" quickStyleIndex="${QS.code}">${textContent(line.source, line.html || `<span style="color:${theme.codeTextColor}"></span>`)}</one:OE>`)
           .join(''),
       )
       return `<one:OE${own} alignment="left" spaceBefore="8.8" spaceAfter="8.8">${meta('omk-type', `code-${node.lang}`)}${table}${oeChildrenXml(extraChildren)}</one:OE>`
