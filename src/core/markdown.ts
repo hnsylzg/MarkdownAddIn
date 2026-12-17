@@ -1,5 +1,5 @@
 import MarkdownIt from 'markdown-it'
-import type { Token } from 'markdown-it'
+import type { StateInline, Token } from 'markdown-it'
 import { createHighlighterCore, type HighlighterCore } from 'shiki/core'
 import { createJavaScriptRegexEngine } from 'shiki/engine/javascript'
 import theme from 'shiki/themes/github-dark.mjs'
@@ -12,11 +12,184 @@ import markdownLang from 'shiki/langs/markdown.mjs'
 import python from 'shiki/langs/python.mjs'
 import typescript from 'shiki/langs/typescript.mjs'
 import xmlLang from 'shiki/langs/xml.mjs'
-// temml 的 ESM 产物只有默认导出（类型声明与实际打包不一致），因此用默认导入
-import temml from 'temml'
-import type { Inline, ListItem, MdNode } from './types'
+import { mathjax } from 'mathjax-full/js/mathjax.js'
+import { TeX } from 'mathjax-full/js/input/tex.js'
+import { SerializedMmlVisitor } from 'mathjax-full/js/core/MmlTree/SerializedMmlVisitor.js'
+import { liteAdaptor } from 'mathjax-full/js/adaptors/liteAdaptor.js'
+import { RegisterHTMLHandler } from 'mathjax-full/js/handlers/html.js'
+import 'mathjax-full/js/input/tex/base/BaseConfiguration.js'
+import 'mathjax-full/js/input/tex/ams/AmsConfiguration.js'
+import 'mathjax-full/js/input/tex/newcommand/NewcommandConfiguration.js'
+import 'mathjax-full/js/input/tex/noundefined/NoUndefinedConfiguration.js'
+import 'mathjax-full/js/input/tex/configmacros/ConfigMacrosConfiguration.js'
+import 'mathjax-full/js/input/tex/mathtools/MathtoolsConfiguration.js'
+import 'mathjax-full/js/input/tex/boldsymbol/BoldsymbolConfiguration.js'
+import 'mathjax-full/js/input/tex/braket/BraketConfiguration.js'
+import 'mathjax-full/js/input/tex/cancel/CancelConfiguration.js'
+import 'mathjax-full/js/input/tex/cases/CasesConfiguration.js'
+import 'mathjax-full/js/input/tex/color/ColorConfiguration.js'
+import 'mathjax-full/js/input/tex/enclose/EncloseConfiguration.js'
+import 'mathjax-full/js/input/tex/extpfeil/ExtpfeilConfiguration.js'
+import 'mathjax-full/js/input/tex/gensymb/GensymbConfiguration.js'
+import 'mathjax-full/js/input/tex/mhchem/MhchemConfiguration.js'
+import 'mathjax-full/js/input/tex/physics/PhysicsConfiguration.js'
+import 'mathjax-full/js/input/tex/textcomp/TextcompConfiguration.js'
+import 'mathjax-full/js/input/tex/textmacros/TextMacrosConfiguration.js'
+import 'mathjax-full/js/input/tex/unicode/UnicodeConfiguration.js'
+import 'mathjax-full/js/input/tex/verb/VerbConfiguration.js'
+import type { MmlNode } from 'mathjax-full/js/core/MmlTree/MmlNode.js'
+import type { Inline, ListItem, MdNode, TocEntry } from './types'
 
 export const INLINE_CODE_STYLE = `font-family:'Consolas';color:#C7254E;font-size:9.9pt;background:#F9F2F4`
+export const INLINE_TT_STYLE = `font-family:'Consolas';font-size:9.9pt`
+
+/** 行内 HTML 标签映射为 OneNote 支持的 CSS 样式；`kbd` 与 OneMark 一样只保留内部文本。 */
+const HTML_TAG_STYLES: Record<string, string> = {
+  u: 'text-decoration:underline',
+  s: 'text-decoration:line-through',
+  del: 'text-decoration:line-through',
+  strike: 'text-decoration:line-through',
+  b: 'font-weight:bold',
+  strong: 'font-weight:bold',
+  i: 'font-style:italic',
+  em: 'font-style:italic',
+  mark: 'background:#ffff00',
+  sup: 'vertical-align:super',
+  sub: 'vertical-align:sub',
+  code: INLINE_CODE_STYLE,
+  kbd: '',
+  tt: INLINE_TT_STYLE,
+}
+const HTML_TAG_RE = /^<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9-]*)\b[^>]*>$/
+
+function superscriptRule(state: StateInline, silent: boolean): boolean {
+  if (state.src.charCodeAt(state.pos) !== 0x5e /* ^ */) return false
+  const start = state.pos
+  const max = state.posMax
+  let pos = start + 1
+  if (pos >= max) return false
+  while (pos < max) {
+    const ch = state.src.charCodeAt(pos)
+    if (ch === 0x20 || ch === 0x09 || ch === 0x0a) return false
+    if (ch === 0x5e) break
+    pos++
+  }
+  if (pos === start + 1 || pos >= max) return false
+  if (silent) return true
+  state.push('sup_open', 'sup', 1)
+  state.pos = start + 1
+  state.posMax = pos
+  state.md.inline.tokenize(state)
+  state.pos = pos + 1
+  state.posMax = max
+  state.push('sup_close', 'sup', -1)
+  return true
+}
+
+function subscriptRule(state: StateInline, silent: boolean): boolean {
+  const start = state.pos
+  if (state.src.charCodeAt(start) !== 0x7e /* ~ */) return false
+  if (state.src.charCodeAt(start + 1) === 0x7e) return false // ~~ 交给删除线规则
+  const max = state.posMax
+  let pos = start + 1
+  if (pos >= max) return false
+  while (pos < max) {
+    const ch = state.src.charCodeAt(pos)
+    if (ch === 0x20 || ch === 0x09 || ch === 0x0a) return false
+    if (ch === 0x7e) break
+    pos++
+  }
+  if (pos === start + 1 || pos >= max) return false
+  if (silent) return true
+  state.push('sub_open', 'sub', 1)
+  state.pos = start + 1
+  state.posMax = pos
+  state.md.inline.tokenize(state)
+  state.pos = pos + 1
+  state.posMax = max
+  state.push('sub_close', 'sub', -1)
+  return true
+}
+
+function markRule(state: StateInline, silent: boolean): boolean {
+  const start = state.pos
+  if (state.src.charCodeAt(start) !== 0x3d /* = */ || state.src.charCodeAt(start + 1) !== 0x3d) return false
+  const max = state.posMax
+  let pos = start + 2
+  while (pos < max - 1) {
+    const ch = state.src.charCodeAt(pos)
+    if (ch === 0x5c /* \ */) {
+      pos += 2
+      continue
+    }
+    if (ch === 0x3d && state.src.charCodeAt(pos + 1) === 0x3d) {
+      if (pos === start + 2) return false
+      if (silent) return true
+      state.push('mark_open', 'mark', 1)
+      state.pos = start + 2
+      state.posMax = pos
+      state.md.inline.tokenize(state)
+      state.pos = pos + 2
+      state.posMax = max
+      state.push('mark_close', 'mark', -1)
+      return true
+    }
+    pos++
+  }
+  return false
+}
+
+function mathInlineRule(state: StateInline, silent: boolean): boolean {
+  const start = state.pos
+  if (state.src.charCodeAt(start) !== 0x24 /* $ */) return false
+  const max = state.posMax
+  const display = state.src.charCodeAt(start + 1) === 0x24
+  const delimiterLength = display ? 2 : 1
+  let pos = start + delimiterLength
+  if (pos >= max) return false
+  let close = -1
+  while (pos < max) {
+    const ch = state.src.charCodeAt(pos)
+    if (ch === 0x5c /* \ */) {
+      pos += 2
+      continue
+    }
+    if (ch === 0x24 /* $ */) {
+      if (display) {
+        if (state.src.charCodeAt(pos + 1) === 0x24) {
+          close = pos
+          break
+        }
+      } else if (state.src.charCodeAt(pos + 1) !== 0x24) {
+        const next = state.src.charCodeAt(pos + 1)
+        if (!(next >= 0x30 && next <= 0x39)) {
+          close = pos
+          break
+        }
+      }
+    }
+    if (!display && ch === 0x0a) return false
+    pos++
+  }
+  if (close < 0) return false
+  const content = state.src.slice(start + delimiterLength, close)
+  if (content.trim().length === 0) return false
+  if (silent) return true
+  const token = state.push(display ? 'math_inline_display' : 'math_inline', 'math', 0)
+  token.content = content
+  token.markup = display ? '$$' : '$'
+  state.pos = close + delimiterLength
+  return true
+}
+
+function createMarkdownIt() {
+  const md = new MarkdownIt({ html: true, linkify: true })
+  md.inline.ruler.before('emphasis', 'math_inline', mathInlineRule)
+  md.inline.ruler.before('emphasis', 'sup', superscriptRule)
+  md.inline.ruler.before('emphasis', 'sub', subscriptRule)
+  md.inline.ruler.before('emphasis', 'mark', markRule)
+  return md
+}
 
 const ALIASES: Record<string, string> = {
   js: 'javascript',
@@ -52,6 +225,44 @@ export function mathSourceTag(tex: string): string {
   return `$$${btoa(binary)}`
 }
 
+const mjAdaptor = liteAdaptor()
+RegisterHTMLHandler(mjAdaptor)
+const mjTex = new TeX({
+  packages: [
+    'base',
+    'ams',
+    'newcommand',
+    'noundefined',
+    'configmacros',
+    'mathtools',
+    'boldsymbol',
+    'braket',
+    'cancel',
+    'cases',
+    'color',
+    'enclose',
+    'extpfeil',
+    'gensymb',
+    'mhchem',
+    'physics',
+    'textcomp',
+    'textmacros',
+    'unicode',
+    'verb',
+  ],
+})
+const mjDoc = mathjax.document('', { InputJax: mjTex })
+const mjVisitor = new SerializedMmlVisitor()
+
+function renderMathMl(tex: string, display: boolean): string {
+  const node = mjDoc.convert(tex, { display }) as MmlNode
+  return mjVisitor
+    .visitTree(node)
+    .replace(/\sdata-mjx-[a-z-]+="[^"]*"/g, '')
+    .replace(/>\s*\n\s*</g, '><')
+    .trim()
+}
+
 /**
  * 生成 OneNote 公式片段：条件注释内的 MathML，并在开头隐藏 TeX 源码。
  * 形如 sample 中的 `<!--[if mathML]><math ...>...<![endif]-->`。
@@ -60,20 +271,18 @@ export function mathFragment(tex: string, display: boolean): string {
   const pad = `<span style="font-family:'Calibri'">\u200B</span>`
   let math: string
   try {
-    math = temml.renderToString(tex, { displayMode: display, throwOnError: false }).trim()
+    math = renderMathMl(tex, display)
   } catch {
     math = `<math xmlns="http://www.w3.org/1998/Math/MathML"><mtext>${escapeHtml(tex)}</mtext></math>`
   }
-  // 对齐 sample 的根节点写法：只保留 xmlns，去掉 temml 附带的 class/style/display
-  const withSource = math
-    .replace(
-      /^<math\b[^>]*>/,
+  // 对齐 sample 的根节点写法：只保留 xmlns，去掉引擎附带的 display 等外层属性
+  const withSource = math.replace(
+    /^<math\b[^>]*>/,
+    () =>
       `<math xmlns="http://www.w3.org/1998/Math/MathML"><mphantom><mpadded height="0" width="0"><mtext>${mathSourceTag(tex)}</mtext></mpadded></mphantom>`,
-    )
-  return `${pad}<!--[if mathML]>${withSource} <![endif]-->${pad}`
+  )
+  return `${pad}<!--[if mathML]>${withSource}<![endif]-->${pad}`
 }
-
-const MATH_SPLIT = /\$\$([^$]+)\$\$|\$([^$\n]+?)\$(?!\d)/g
 
 function mergeStyles(stack: string[]): string {
   const parts = new Set<string>()
@@ -81,18 +290,10 @@ function mergeStyles(stack: string[]): string {
   return [...parts].join(';')
 }
 
-async function renderText(text: string, stack: string[]): Promise<string> {
+function renderText(text: string, stack: string[]): string {
   const style = mergeStyles(stack)
-  const wrap = (content: string) => (style ? `<span style="${style}">${content}</span>` : content)
-  let out = ''
-  let last = 0
-  for (const match of text.matchAll(MATH_SPLIT)) {
-    out += wrap(escapeHtml(text.slice(last, match.index)))
-    out += mathFragment((match[1] ?? match[2]) as string, match[1] !== undefined)
-    last = (match.index as number) + match[0].length
-  }
-  out += wrap(escapeHtml(text.slice(last)))
-  return out
+  const content = escapeHtml(text)
+  return style ? `<span style="${style}">${content}</span>` : content
 }
 
 /** 把 markdown-it 的行内 token 渲染为带内联样式的 HTML 片段（对应 `one:T` 的 CDATA 内容）。 */
@@ -111,11 +312,38 @@ export async function renderInline(token: Token): Promise<string> {
       case 's_open':
         stack.push('text-decoration:line-through')
         break
+      case 'sup_open':
+        stack.push('vertical-align:super')
+        break
+      case 'sub_open':
+        stack.push('vertical-align:sub')
+        break
+      case 'mark_open':
+        stack.push('background:yellow;mso-highlight:yellow')
+        break
       case 'strong_close':
       case 'em_close':
       case 's_close':
+      case 'sup_close':
+      case 'sub_close':
+      case 'mark_close':
         stack.pop()
         break
+      case 'html_inline': {
+        const match = HTML_TAG_RE.exec(child.content)
+        if (!match) break
+        const closing = match[1] === '/'
+        const tag = match[2]!.toLowerCase()
+        if (tag === 'br') {
+          if (!closing) out += '<br/>'
+          break
+        }
+        const htmlStyle = HTML_TAG_STYLES[tag]
+        if (htmlStyle === undefined) break
+        if (closing) stack.pop()
+        else if (!/\/>$/.test(child.content)) stack.push(htmlStyle)
+        break
+      }
       case 'link_open':
         href = child.attrGet('href') === null ? null : String(child.attrGet('href'))
         out += `<a href="${escapeHtml(href ?? '')}">`
@@ -127,6 +355,13 @@ export async function renderInline(token: Token): Promise<string> {
       case 'code_inline':
         out += `<span style="${INLINE_CODE_STYLE}">${escapeHtml(child.content)}</span>`
         break
+      case 'math_inline':
+      case 'math_inline_display':
+        out +=
+          href === null
+            ? mathFragment(child.content, child.type === 'math_inline_display')
+            : escapeHtml(child.content) // 链接内部保持简单文本，不嵌套公式
+        break
       case 'softbreak':
         out += '\n'
         break
@@ -135,7 +370,7 @@ export async function renderInline(token: Token): Promise<string> {
         break
       case 'text':
         out += href === null
-          ? await renderText(child.content, stack)
+          ? renderText(child.content, stack)
           : escapeHtml(child.content) // 链接内部保持简单文本，不嵌套公式
         break
     }
@@ -197,11 +432,24 @@ async function readBlock(tokens: Token[], i: number): Promise<BlockResult> {
   switch (token.type) {
     case 'heading_open': {
       const inline = tokens[i + 1]
-      return { node: { kind: 'heading', level: headingLevel(token.tag), source: sourceOf(token), html: await renderInline(inline), children: [] }, next: i + 3 }
+      return {
+        node: {
+          kind: 'heading',
+          level: headingLevel(token.tag),
+          source: sourceOf(token),
+          html: await renderInline(inline),
+          text: inlinePlainText(inline),
+          children: [],
+        },
+        next: i + 3,
+      }
     }
     case 'paragraph_open': {
       const inline = tokens[i + 1]
       const source = sourceOf(token)
+      if (/^\s*(?:\[toc\]|\[\[toc\]\])\s*$/i.test(source)) {
+        return { node: { kind: 'toc', source: source.trim(), entries: [] }, next: i + 3 }
+      }
       const displayMath = /^\s*\$\$([\s\S]*?)\$\$\s*$/.exec(source)
       if (displayMath) {
         const tex = displayMath[1].trim()
@@ -209,6 +457,8 @@ async function readBlock(tokens: Token[], i: number): Promise<BlockResult> {
       }
       return { node: { kind: 'paragraph', source, text: inline.content, html: await renderInline(inline) }, next: i + 3 }
     }
+    case 'hr':
+      return { node: { kind: 'hr', source: sourceOf(token) }, next: i + 1 }
     case 'fence':
     case 'code_block': {
       const lang = token.info.trim().split(/\s+/)[0] ?? ''
@@ -249,6 +499,11 @@ async function readBlock(tokens: Token[], i: number): Promise<BlockResult> {
       }
       return { node: { kind: 'table', rows }, next: j + 1 }
     }
+    case 'html_block': {
+      // html 选项开启后块级 HTML 会变成 html_block；按字面文本保留，避免内容丢失
+      const source = sourceOf(token)
+      return { node: { kind: 'paragraph', source, text: source, html: escapeHtml(source) }, next: i + 1 }
+    }
     default:
       return { node: null, next: i + 1 }
   }
@@ -283,9 +538,67 @@ async function readList(tokens: Token[], open: number, ordered: boolean): Promis
   return { nodes: { kind: 'list', ordered, items }, next: Math.min(i + 1, tokens.length) }
 }
 
-const inlineParser = new MarkdownIt()
+const inlineParser = createMarkdownIt()
 function markdownInline(text: string): Token {
   return inlineParser.parseInline(text, {})[0]
+}
+
+function inlinePlainText(token: Token): string {
+  let out = ''
+  for (const child of token.children ?? []) {
+    switch (child.type) {
+      case 'text':
+      case 'code_inline':
+        out += child.content
+        break
+      case 'softbreak':
+      case 'hardbreak':
+        out += '\n'
+        break
+      case 'math_inline':
+        out += `$${child.content}$`
+        break
+      case 'math_inline_display':
+        out += `$$${child.content}$$`
+        break
+      case 'image':
+        out += child.children?.length ? inlinePlainText(child) : child.content
+        break
+    }
+  }
+  return out.trim()
+}
+
+function collectHeadings(nodes: MdNode[], out: Array<{ level: number; text: string }>): void {
+  for (const node of nodes) {
+    if (node.kind === 'heading') {
+      out.push({ level: node.level, text: node.text ?? node.source.replace(/^#{1,6}\s+/, '').trim() })
+      collectHeadings(node.children, out)
+    } else if (node.kind === 'blockquote') {
+      collectHeadings(node.children, out)
+    }
+  }
+}
+
+function buildTocTree(entries: Array<{ level: number; text: string }>): TocEntry[] {
+  const roots: TocEntry[] = []
+  const stack: TocEntry[] = []
+  for (const entry of entries) {
+    const item: TocEntry = { level: entry.level, text: entry.text, children: [] }
+    while (stack.length && stack[stack.length - 1]!.level >= entry.level) stack.pop()
+    const parent = stack[stack.length - 1]
+    if (parent) parent.children.push(item)
+    else roots.push(item)
+    stack.push(item)
+  }
+  return roots
+}
+
+function applyTocEntries(nodes: MdNode[], entries: TocEntry[]): void {
+  for (const node of nodes) {
+    if (node.kind === 'toc') node.entries = entries
+    else if (node.kind === 'heading' || node.kind === 'blockquote') applyTocEntries(node.children, entries)
+  }
 }
 
 // readBlock 通过闭包外的 state 取原始行，保证 source 与输入逐字一致
@@ -293,9 +606,21 @@ const state = { lines: [] as string[] }
 
 /** Markdown → 节点模型。代码高亮与公式转换是异步的。 */
 export async function markdownToNodes(markdown: string): Promise<MdNode[]> {
-  state.lines = markdown.replace(/\r\n/g, '\n').split('\n')
-  const md = new MarkdownIt({ html: false, linkify: true })
-  const { nodes } = await readBlocks(md.parse(markdown, {}), 0, '__end__')
+  const normalized = markdown.replace(/\r\n/g, '\n')
+  const frontMatterMatch = /^---[ \t]*\n[\s\S]*?\n(?:---|\.\.\.)[ \t]*(?=\n|$)/.exec(normalized)
+  const frontMatter = frontMatterMatch?.[0] ?? null
+  const body = frontMatter
+    ? frontMatterMatch![0].length < normalized.length
+      ? normalized.slice(frontMatterMatch![0].length).replace(/^\n/, '')
+      : ''
+    : normalized
+  state.lines = body.split('\n')
+  const md = createMarkdownIt()
+  const { nodes } = await readBlocks(md.parse(body, {}), 0, '__end__')
+  if (frontMatter) nodes.unshift({ kind: 'frontmatter', source: frontMatter })
+  const headings: Array<{ level: number; text: string }> = []
+  collectHeadings(nodes, headings)
+  if (headings.length > 0) applyTocEntries(nodes, buildTocTree(headings))
   return nodes
 }
 
@@ -326,6 +651,20 @@ export function nodesToPreviewHtml(nodes: MdNode[]): string {
           return `<pre data-lang="${escapeHtml(node.lang)}">${node.lines.map((line) => `${line.html}\n`).join('')}</pre>`
         case 'blockquote':
           return `<blockquote>${node.paragraphs.map((p) => `<p>${mathForPreview(p.html)}</p>`).join('')}${nodesToPreviewHtml(node.children)}</blockquote>`
+        case 'toc': {
+          const renderEntries = (entries: TocEntry[]): string =>
+            `<ul>${entries
+              .map(
+                (entry) =>
+                  `<li><a href="#">${escapeHtml(entry.text)}</a>${entry.children.length ? renderEntries(entry.children) : ''}</li>`,
+              )
+              .join('')}</ul>`
+          return `<nav class="toc">${renderEntries(node.entries)}</nav>`
+        }
+        case 'frontmatter':
+          return ''
+        case 'hr':
+          return '<hr/>'
         case 'list':
           return listHtml(node.items, node.ordered)
         case 'table':

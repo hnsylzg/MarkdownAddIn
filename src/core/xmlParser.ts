@@ -109,6 +109,12 @@ function readObject(oe: Element, warnings: string[]): { node: MdNode | null; pen
     const children = nested.filter((node) => node.kind !== 'paragraph')
     return { pendingChildren, node: { kind: 'blockquote', paragraphs, children } }
   }
+  if (type === 'toc') {
+    return { pendingChildren, node: { kind: 'toc', source: source ?? '[toc]', entries: [] } }
+  }
+  if (type === 'hr') {
+    return { pendingChildren, node: { kind: 'hr', source: source ?? '---' } }
+  }
   if (type === 'latex') {
     return { pendingChildren, node: { kind: 'math', display: true, source: source ?? '', tex: '', html: textHtml(oe) } }
   }
@@ -231,6 +237,15 @@ export function nodesToMarkdown(nodes: MdNode[]): string {
         blocks.push(parts.join('\n'))
         break
       }
+      case 'toc':
+        blocks.push(node.source || '[toc]')
+        break
+      case 'frontmatter':
+        blocks.push(node.source)
+        break
+      case 'hr':
+        blocks.push(node.source || '---')
+        break
       case 'list':
         blocks.push(renderList(node.items, node.ordered, 0))
         break
@@ -266,11 +281,13 @@ export function parseOneNotePage(xml: string, parse: ParseXml = browserParse): P
     for (const children of childrenByLocalName(outline, 'OEChildren')) objects.push(...childrenByLocalName(children, 'OE'))
   }
   const nodes = walk(objects, warnings)
+  const pageMeta = metasOf(page)
+  if (pageMeta['omk-frontmatter']) nodes.unshift({ kind: 'frontmatter', source: pageMeta['omk-frontmatter'] })
   return {
     pageId: page.getAttribute('ID') ?? '',
     name: page.getAttribute('name') ?? '',
     lastModifiedTime: page.getAttribute('lastModifiedTime'),
-    pageMeta: metasOf(page),
+    pageMeta,
     outlineMeta: outline ? metasOf(outline) : {},
     nodes,
     markdown: nodesToMarkdown(nodes),

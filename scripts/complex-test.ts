@@ -6,7 +6,9 @@ import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
 import { markdownToNodes, nodesToPreviewHtml } from '../src/core/markdown'
 import { mermaidDisplaySize, mermaidSvgSize } from '../src/core/mermaid'
-import { buildPageXml } from '../src/core/xmlBuilder'
+import { buildPageXml, QS, TOC_LINK_PLACEHOLDER_PREFIX } from '../src/core/xmlBuilder'
+
+const TOC_PLACEHOLDER = TOC_LINK_PLACEHOLDER_PREFIX
 import { parseOneNotePage } from '../src/core/xmlParser'
 import type { MdNode } from '../src/core/types'
 
@@ -159,6 +161,27 @@ assert.ok(mathCase.xml.includes('name="omk-type" content="latex"'), '块级公�
 assert.ok(mathCase.xml.includes('[if mathML]'), '公式 XML 缺少 MathML 条件注释')
 assert.ok(mathCase.parsed.nodes.some((node) => node.kind === 'math' && node.display), '块级公式节点未还原')
 assert.ok(mathCase.parsed.markdown.includes('$E = mc^2$'), '行内公式源码丢失')
+assert.ok(!mathCase.xml.includes('</math> <![endif]'), '公式结尾不应多出多余空格')
+
+// 行内公式应保留原始 TeX（反斜杠转义不被 markdown-it 提前吞掉），隐藏源码保留 $$ 前缀
+const escapedMathNodes = await markdownToNodes('H$\\_2$O 与 $\\LaTeX$')
+const escapedMathHtml = escapedMathNodes[0]?.kind === 'paragraph' ? escapedMathNodes[0].html : ''
+assert.ok(escapedMathHtml.includes('<mtext>$$XF8y</mtext>'), 'H$\\_2$O 的公式源码应保留 \\_2 与 $$ 前缀')
+assert.ok(escapedMathHtml.includes('<mtext>$$XExhVGVY</mtext>'), '$\\LaTeX$ 的隐藏源码应保留 $$ 前缀')
+assert.ok(!escapedMathHtml.includes('<msub><mrow></mrow><mn>2</mn></msub>'), 'H$\\_2$O 不应被错误解析为无底数下标')
+assert.ok(
+  escapedMathHtml.includes('<mi mathvariant="normal">_</mi><mn>2</mn>'),
+  'H$\\_2$O 应输出 MathJax 风格 MathML',
+)
+assert.ok(
+  escapedMathHtml.includes('<mi>L</mi>') && escapedMathHtml.includes('<mspace width="-.325em"></mspace>'),
+  '$\\LaTeX$ 应输出与 OneMark 相同的 MathJax 风格 MathML',
+)
+// 公式内容中的 * 不应被 Markdown 强调语法拆开
+const starMathNodes = await markdownToNodes('A $a*b*c$ B')
+const starMathHtml = starMathNodes[0]?.kind === 'paragraph' ? starMathNodes[0].html : ''
+assert.ok(!starMathHtml.includes('<em>'), '公式内容中的 * 不应被当成强调语法')
+assert.ok(starMathHtml.includes('[if mathML]'), '包含 * 的行内公式仍应正常生成 MathML')
 
 // 4. 四级嵌套列表：无序/有序/任务标记混排
 const deepList = [
@@ -184,7 +207,202 @@ const tableCase = await checkRoundTrip('表格特殊字符', tableMd)
 assert.ok(tableCase.xml.includes('&lt;'), '表格源码中的 < 未转义进 XML')
 assert.ok(tableCase.xml.includes('&amp;'), '表格源码中的 & 未转义进 XML')
 
-// 6. Mermaid：前端渲染的 PNG Base64 写入 one:Image，源码可还原
+// 6. 引用 / 嵌套引用：容器结构与 OneMark 导出的 sample_zh 对齐
+const quoteMd = [
+  '> 块引用："这是一段引文。"',
+  '> > 嵌套块引',
+  '> > > 用："这是引文中的引文。"',
+].join('\n')
+const quoteCase = await checkRoundTrip('引用与嵌套引用', quoteMd)
+{
+  const quoteNs = 'http://schemas.microsoft.com/office/onenote/2013/onenote'
+  const quoteDoc = parse(quoteCase.xml)
+  const quoteMetas = Array.from(quoteDoc.getElementsByTagNameNS(quoteNs, 'Meta'))
+  const nestedQuoteRule = quoteMetas.find((m) => m.getAttribute('name') === '[omk-style-table].omk blockquote > blockquote')
+  assert.equal(
+    nestedQuoteRule?.getAttribute('content'),
+    'block-background:#e2f5fe;spaceBetween:16.5;spaceAfter:8.8;spaceBefore:5.5',
+    '嵌套引用缺少页面级样式 Meta（或被写错）',
+  )
+  const quoteTables = Array.from(quoteDoc.getElementsByTagNameNS(quoteNs, 'Table')).filter((table) =>
+    Array.from(table.getElementsByTagNameNS(quoteNs, 'Cell')).some((cell) => cell.getAttribute('shadingColor') === '#E2F5FE'),
+  )
+  assert.equal(quoteTables.length, 3, '三层引用应生成三个带背景色的单格表格')
+  assert.equal(quoteTables[0]!.getAttribute('bordersVisible'), 'false', '第一层引用表格应隐藏边框')
+  assert.equal(quoteTables[1]!.getAttribute('bordersVisible'), 'true', '第二层嵌套引用表格应显示边框')
+  assert.equal(quoteTables[2]!.getAttribute('bordersVisible'), 'true', '第三层嵌套引用表格应显示边框')
+  assert.equal(quoteTables[0]!.parentElement!.getAttribute('spaceBefore'), '8.8', '第一层引用外层 OE 段前间距应为 8.8')
+  assert.equal(quoteTables[0]!.parentElement!.getAttribute('spaceAfter'), '8.8', '第一层引用外层 OE 段后间距应为 8.8')
+  for (const nestedTable of quoteTables.slice(1)) {
+    assert.equal(nestedTable.parentElement!.getAttribute('spaceBefore'), '5.5', '嵌套引用外层 OE 段前间距应为 5.5')
+    assert.equal(nestedTable.parentElement!.getAttribute('spaceAfter'), '8.8', '嵌套引用外层 OE 段后间距应为 8.8')
+  }
+  const quoteParagraphs = Array.from(quoteDoc.getElementsByTagNameNS(quoteNs, 'OE')).filter((oe) => {
+    const container = oe.parentElement
+    const cell = container?.parentElement
+    return (
+      container?.localName === 'OEChildren' &&
+      cell?.localName === 'Cell' &&
+      cell.getAttribute('shadingColor') === '#E2F5FE' &&
+      oe.hasAttribute('quickStyleIndex')
+    )
+  })
+  assert.equal(quoteParagraphs.length, 3, '三层引用应各有一个段落 OE')
+  for (const paragraph of quoteParagraphs) {
+    assert.equal(paragraph.getAttribute('spaceBefore'), '5.5', '引用段落段前间距应为 5.5')
+    assert.equal(paragraph.getAttribute('spaceAfter'), '5.5', '引用段落段后间距应为 5.5')
+    assert.equal(paragraph.getAttribute('spaceBetween'), '16.0', '引用段落行距应为 16pt')
+  }
+}
+
+// 7. 行内扩展语法：上标/下标/高亮/行内 HTML 标签
+const inlineMd = 'x^2^,x~2~,<u>下划线</u>,~~删除线~~,==高亮==,[链接](#),<kbd>ctrl</kbd>,<tt>等宽</tt>'
+const inlineCase = await checkRoundTrip('行内扩展语法', inlineMd)
+const inlineHtml = inlineCase.nodes[0]?.kind === 'paragraph' ? inlineCase.nodes[0].html : ''
+assert.ok(inlineHtml.includes('<span style="vertical-align:super">2</span>'), '^...^ 应渲染为上标')
+assert.ok(inlineHtml.includes('<span style="vertical-align:sub">2</span>'), '~...~ 应渲染为下标')
+assert.ok(inlineHtml.includes('<span style="text-decoration:underline">下划线</span>'), '<u> 应渲染为下划线')
+assert.ok(inlineHtml.includes('<span style="text-decoration:line-through">删除线</span>'), '~~...~~ 应渲染为删除线')
+assert.ok(inlineHtml.includes('<span style="background:yellow;mso-highlight:yellow">高亮</span>'), '==...== 应渲染为高亮')
+assert.ok(inlineHtml.includes('<a href="#">链接</a>'), '链接应保留')
+assert.ok(
+  inlineHtml.includes(`<span style="font-family:'Consolas';font-size:9.9pt">等宽</span>`),
+  '<tt> 应渲染为等宽字体样式',
+)
+assert.ok(
+  inlineHtml.includes('<a href="#">链接</a>,ctrl,<span'),
+  '<kbd> 应与 OneMark 一样只保留内部文本，不附加专有样式',
+)
+assert.ok(
+  !inlineHtml.includes('&lt;kbd&gt;') && !inlineHtml.includes('&lt;u&gt;') && !inlineHtml.includes('&lt;tt&gt;'),
+  '受支持的行内 HTML 标签不应以转义文本出现',
+)
+assert.ok(!inlineHtml.includes('x^2^') && !inlineHtml.includes('==高亮=='), '扩展语法标记不应原样留在输出中')
+const htmlTagsNodes = await markdownToNodes('<mark>标记</mark> <sup>上</sup> <sub>下</sub> <strong>粗</strong> <em>斜</em>')
+const htmlTags = htmlTagsNodes[0]?.kind === 'paragraph' ? htmlTagsNodes[0].html : ''
+assert.ok(htmlTags.includes('<span style="background:#ffff00">标记</span>'), 'HTML mark 标签应带高亮背景')
+assert.ok(htmlTags.includes('<span style="vertical-align:super">上</span>'), 'HTML sup 标签应渲染为上标')
+assert.ok(htmlTags.includes('<span style="vertical-align:sub">下</span>'), 'HTML sub 标签应渲染为下标')
+assert.ok(htmlTags.includes('<span style="font-weight:bold">粗</span>'), 'HTML strong 标签应渲染为粗体')
+assert.ok(htmlTags.includes('<span style="font-style:italic">斜</span>'), 'HTML em 标签应渲染为斜体')
+
+// 8. [toc] 目录：按标题层级嵌套并生成 OneNote 页内链接占位
+const tocMd = [
+  '[toc]',
+  '',
+  '# 一级标题',
+  '',
+  '## 二级标题',
+  '',
+  '### 三级标题',
+  '',
+  '## 另一个二级标题',
+].join('\n')
+const tocNodes = await markdownToNodes(tocMd)
+assert.equal(tocNodes[0]?.kind, 'toc', '[toc] 应解析为目录节点')
+if (tocNodes[0]?.kind === 'toc') {
+  const entries = tocNodes[0].entries
+  assert.equal(entries.length, 1, '目录应只有一个根标题')
+  assert.equal(entries[0]!.level, 1)
+  assert.equal(entries[0]!.text, '一级标题')
+  assert.equal(entries[0]!.children.length, 2, '一级标题下应有两个二级标题')
+  assert.equal(entries[0]!.children[0]!.text, '二级标题')
+  assert.equal(entries[0]!.children[0]!.children[0]!.text, '三级标题', '三级标题应嵌套在二级标题下')
+  assert.equal(entries[0]!.children[1]!.text, '另一个二级标题')
+}
+const tocCase = await checkRoundTrip('目录', tocMd)
+const tocDoc = parse(tocCase.xml)
+{
+  const ns = 'http://schemas.microsoft.com/office/onenote/2013/onenote'
+  const tocWrapper = Array.from(tocDoc.getElementsByTagNameNS(ns, 'OE')).find((oe) =>
+    Array.from(oe.children).some((child) => child.localName === 'Meta' && child.getAttribute('name') === 'omk-type' && child.getAttribute('content') === 'toc'),
+  )
+  assert.ok(tocWrapper, '目录应生成带 omk-type=toc 的外层 OE')
+  assert.equal(tocWrapper!.getAttribute('alignment'), 'left')
+  assert.equal(tocWrapper!.getAttribute('spaceBefore'), null, '目录外层 OE 不应带段前间距')
+  const table = Array.from(tocWrapper!.children).find((child) => child.localName === 'Table')
+  assert.ok(table, '目录应使用单格表格容器')
+  assert.equal(table!.getAttribute('bordersVisible'), 'false')
+  const column = table!.getElementsByTagNameNS(ns, 'Column')[0]!
+  assert.equal(column.getAttribute('width'), '529.0')
+  assert.equal(column.getAttribute('isLocked'), 'true')
+  const layout = table!.getElementsByTagNameNS(ns, 'ChildOELayout')[0]!
+  assert.equal(layout.getAttribute('spaceAfter'), '13.0')
+  assert.equal(layout.getAttribute('listSpacing'), '5.0')
+  const tocRow = table!.getElementsByTagNameNS(ns, 'Row')[0]!
+  assert.equal(tocRow.getAttribute('meetingContentType'), '13', '目录表格行应带 meetingContentType=13（与 OneMark 一致）')
+  const entryOes = Array.from(table!.getElementsByTagNameNS(ns, 'OE'))
+  assert.equal(entryOes.length, 4, '目录应有四个标题条目')
+  for (let index = 0; index < entryOes.length; index++) {
+    const oe = entryOes[index]!
+    assert.equal(oe.getAttribute('spaceBefore'), '7.200000286102295')
+    assert.equal(oe.getAttribute('spaceAfter'), '2.0')
+    assert.equal(oe.getAttribute('spaceBetween'), '16.0')
+    assert.equal(oe.getAttribute('quickStyleIndex'), String(QS.ul))
+    const metas = Array.from(oe.children).filter((child) => child.localName === 'Meta')
+    assert.equal(metas.length, 1, '目录条目只应带 omk-source 一个 Meta（与 OneMark 一致）')
+    assert.equal(metas[0]!.getAttribute('name'), 'omk-source')
+    assert.equal(metas[0]!.getAttribute('content'), `[${['一级标题', '二级标题', '三级标题', '另一个二级标题'][index]}](${TOC_PLACEHOLDER}${index})`)
+    const text = Array.from(oe.children).find((child) => child.localName === 'T')?.textContent ?? ''
+    assert.ok(text.includes(`href="${TOC_PLACEHOLDER}${index}"`), '目录条目应带占位链接')
+    assert.ok(
+      text.includes(`<span style='font-family:"Microsoft YaHei"' lang=x-none>`),
+      '目录条目文字应带 OneMark 相同的 YaHei + lang=x-none 样式',
+    )
+  }
+  const firstEntry = entryOes[0]!
+  const nestedOes = Array.from(firstEntry.getElementsByTagNameNS(ns, 'OE'))
+  assert.equal(nestedOes.length, 3, '一级标题下应嵌套二级和三级标题')
+  assert.ok(tocCase.xml.includes('<one:Meta name="[omk-style-table].omk .toc" content="block-background:none"/>'), '页面样式 Meta 应包含 .toc 规则')
+}
+const tocPreview = nodesToPreviewHtml(tocNodes)
+assert.ok(tocPreview.includes('<nav class="toc">'), '预览应渲染目录容器')
+assert.ok(tocPreview.includes('>一级标题</a>') && tocPreview.includes('>三级标题</a>'), '预览应包含各级标题链接')
+const tocInlineNodes = await markdownToNodes('[toc]\n\n## Hello **World**')
+assert.equal(
+  tocInlineNodes[0]?.kind === 'toc' ? tocInlineNodes[0].entries[0]?.text : '',
+  'Hello World',
+  '目录标题文本应去掉行内 Markdown 标记',
+)
+// YAML 前置元数据作为页面元信息隐藏：不进正文标题和目录，但导出/还原时原样保留
+const frontMatterMd = ['---', 'title: Demo 文档', 'author: tester', '---', '', '[toc]', '', '# 正文标题'].join('\n')
+const frontMatterNodes = await markdownToNodes(frontMatterMd)
+assert.equal(frontMatterNodes[0]?.kind, 'frontmatter', 'YAML 前置元数据应单独识别')
+assert.ok(
+  !frontMatterNodes.some(
+    (node) =>
+      node.kind === 'heading' &&
+      ((node.text ?? '').includes('title:') || node.source.includes('title:')),
+  ),
+  'YAML 前置元数据不应被解析成 setext 标题',
+)
+assert.equal(
+  frontMatterNodes.find((node) => node.kind === 'toc')?.kind === 'toc'
+    ? (frontMatterNodes.find((node) => node.kind === 'toc') as Extract<MdNode, { kind: 'toc' }>).entries.length
+    : -1,
+  1,
+  'YAML 前置元数据不应进入目录',
+)
+const frontMatterCase = await checkRoundTrip('YAML 前置元数据', frontMatterMd)
+assert.ok(
+  frontMatterCase.xml.includes('<one:Meta name="omk-frontmatter" content="---&#xA;title: Demo 文档&#xA;author: tester&#xA;---"/>'),
+  '页面级 Meta 应保存 YAML 前置元数据原文',
+)
+const frontMatterPreview = nodesToPreviewHtml(frontMatterNodes)
+assert.ok(!frontMatterPreview.includes('title: Demo'), '预览应隐藏 YAML 前置元数据')
+
+// 9. 水平分隔线：与 OneMark 一样渲染为居中细线图片
+const hrMd = ['段落一', '', '---', '', '段落二'].join('\n')
+const hrNodes = await markdownToNodes(hrMd)
+assert.equal(hrNodes[1]?.kind, 'hr', '--- 应解析为水平分隔线节点')
+const hrCase = await checkRoundTrip('水平分隔线', hrMd)
+assert.ok(hrCase.xml.includes('<one:Meta name="omk-type" content="hr"/>'), '分隔线应带 omk-type=hr')
+assert.ok(hrCase.xml.includes('alignment="center" spaceBefore="22.0" spaceAfter="22.0"'), '分隔线应居中并保留段前段后 22pt')
+assert.ok(hrCase.xml.includes('<one:Size width="534.0" height="0.800000011920929" isSetByUser="true"/>'), '分隔线图片尺寸应与 OneMark 一致')
+assert.ok(hrCase.xml.includes('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1Pe'), '分隔线应使用内嵌 PNG')
+assert.ok(nodesToPreviewHtml(hrNodes).includes('<hr/>'), '预览应显示分隔线')
+
+// 10. Mermaid：前端渲染的 PNG Base64 写入 one:Image，源码可还原
 const mermaidSource = 'graph TD\n  A[开始] --> B{判断}\n  B -->|是| C[结束]'
 const mermaidNodes: MdNode[] = [
   {

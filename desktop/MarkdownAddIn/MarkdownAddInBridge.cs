@@ -228,6 +228,93 @@ public sealed class MarkdownAddInBridge
         }
     });
 
+    private const string TocPlaceholderPrefix = "https://markdownaddin.invalid/toc/";
+
+    /// <summary>
+    /// 写回后把 [toc] 目录条目中的占位链接替换为 OneNote 页内链接。
+    /// 标题对象 ID 由 OneNote 在首次写入后分配，再通过 GetHyperlinkToObject 取真实链接。
+    /// </summary>
+    public string ResolveTocLinks(string pageId) => Invoke("解析目录链接", () =>
+    {
+        lock (_sync)
+        {
+            return WithApplication(app => ResolveTocLinksCore(app, pageId));
+        }
+    });
+
+    private static string ResolveTocLinksCore(OneNote.IApplication app, string pageId)
+    {
+        var target = Require(pageId, "缺少页面 ID");
+        var xml = GetPageXml(app, target, OneNote.PageInfo.piBasic);
+        var doc = ParseXml(xml, "页面 XML");
+        var ns = doc.Root?.Name.Namespace ?? XNamespace.None;
+        var entries = doc.Descendants(ns + "OE")
+            .Select(oe => new { Element = oe, Source = MetaContent(oe, ns, "omk-source") })
+            .Where(entry =>
+                entry.Source != null &&
+                entry.Source.StartsWith("[", StringComparison.Ordinal) &&
+                entry.Source.IndexOf(TocPlaceholderPrefix, StringComparison.Ordinal) >= 0)
+            .ToList();
+        if (entries.Count == 0)
+            return PageJson(target, PageName(xml) ?? string.Empty, xml, Modified(xml));
+
+        var headings = doc.Descendants(ns + "OE")
+            .Where(oe =>
+            {
+                var type = MetaContent(oe, ns, "omk-type");
+                return type != null && type.StartsWith("heading-", StringComparison.Ordinal);
+            })
+            .ToList();
+
+        var changed = false;
+        foreach (var entryInfo in entries)
+        {
+            var entry = entryInfo.Element;
+            var source = entryInfo.Source ?? string.Empty;
+            var open = source.IndexOf("](", StringComparison.Ordinal);
+            if (open < 1 || !source.EndsWith(")", StringComparison.Ordinal)) continue;
+            var text = source.Substring(1, open - 1);
+            var placeholder = source.Substring(open + 2, source.Length - open - 3);
+            if (!placeholder.StartsWith(TocPlaceholderPrefix, StringComparison.Ordinal)) continue;
+            if (!int.TryParse(placeholder.Substring(TocPlaceholderPrefix.Length), out var index) ||
+                index < 0 || index >= headings.Count)
+                continue;
+            var objectId = headings[index].Attribute("objectID")?.Value;
+            if (string.IsNullOrWhiteSpace(objectId)) continue;
+            var hyperlink = string.Empty;
+            app.GetHyperlinkToObject(target, objectId!, out hyperlink);
+            if (string.IsNullOrWhiteSpace(hyperlink)) continue;
+
+            var sourceMeta = entry.Elements(ns + "Meta")
+                .FirstOrDefault(m => (string?)m.Attribute("name") == "omk-source");
+            sourceMeta?.SetAttributeValue("content", $"[{text}]({hyperlink})");
+            var textNode = entry.Element(ns + "T");
+            if (textNode != null)
+            {
+                var escapedLink = EscapeTocHtml(hyperlink);
+                var escapedText = EscapeTocHtml(text);
+                textNode.RemoveNodes();
+                textNode.Add(new XCData($"<a href=\"{escapedLink}\"><span style='font-family:\"Microsoft YaHei\"' lang=x-none>{escapedText}</span></a>"));
+            }
+            changed = true;
+        }
+
+        if (!changed)
+            return PageJson(target, PageName(xml) ?? string.Empty, xml, Modified(xml));
+
+        UpdatePageContent(app, doc.ToString(SaveOptions.DisableFormatting));
+        var readback = GetPageXml(app, target, OneNote.PageInfo.piBasic);
+        return PageJson(target, PageName(readback) ?? string.Empty, readback, Modified(readback));
+    }
+
+    private static string? MetaContent(XElement oe, XNamespace ns, string name) =>
+        oe.Elements(ns + "Meta")
+            .FirstOrDefault(m => (string?)m.Attribute("name") == name)
+            ?.Attribute("content")?.Value;
+
+    private static string EscapeTocHtml(string value) =>
+        value.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;");
+
     /// <summary>保留该接口以兼容旧调用方；当前每次操作都会自行释放 COM 实例。</summary>
     public void Release()
     {

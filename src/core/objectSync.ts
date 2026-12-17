@@ -163,7 +163,11 @@ export function sourcesFromNodes(nodes: MdNode[]): string[] {
           break
         case 'math':
         case 'mermaid':
+        case 'toc':
+        case 'hr':
           result.push(node.source)
+          break
+        case 'frontmatter':
           break
       }
     }

@@ -1,4 +1,4 @@
-import type { Inline, ListItem, MdNode, MermaidImage } from './types'
+import type { Inline, ListItem, MdNode, MermaidImage, TocEntry } from './types'
 import { ONE_NAMESPACE } from './types'
 import { sourcesFromNodes, structureAnchor, type StructureRole } from './objectSync'
 
@@ -57,7 +57,9 @@ export interface BuildOptions {
 const PAGE_STYLE_META: Array<[string, string]> = [
   ['[omk-style-inline].omk .math-inline', 'color:automatic;font-size:11pt;background:none'],
   ['[omk-style-table].omk pre', 'block-background:#0d1117;spaceBetween:16.5;spaceAfter:8.8;spaceBefore:8.8'],
+  ['[omk-style-table].omk blockquote > blockquote', 'block-background:#e2f5fe;spaceBetween:16.5;spaceAfter:8.8;spaceBefore:5.5'],
   ['[omk-style-table].omk blockquote', 'block-background:#e2f5fe;spaceBetween:16.5;spaceAfter:8.8;spaceBefore:8.8'],
+  ['[omk-style-table].omk .toc', 'block-background:none'],
   ['[omk-style-inline].omk ol', 'fontSize:11;fontColor:automatic;font:Calibri'],
   ['[omk-style-inline].omk ul', 'fontSize:11;fontColor:automatic'],
   ['[omk-style-inline].omk a', ''],
@@ -118,6 +120,10 @@ export function escapeXmlAttribute(value: string): string {
 /** `<one:T>` 的内容放在 CDATA 里；内容中的 `]]>` 需要拆成两段。 */
 export function cdata(content: string): string {
   return `<![CDATA[${content.replace(/]]>/g, ']]]]><![CDATA[>')}]]>`
+}
+
+function escapeHtmlText(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
 
 interface ObjectIds {
@@ -217,6 +223,13 @@ function textContent(source: string, html: string): string {
 // 渲染尚未完成时的占位图（1x1 透明 PNG），保证 XML 始终是合法的图片对象
 const TRANSPARENT_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg=='
 
+/** `[toc]` 条目初始占位链接前缀；桌面宿主写回后由 COM 替换为真实的 OneNote 页内链接。 */
+export const TOC_LINK_PLACEHOLDER_PREFIX = 'https://markdownaddin.invalid/toc/'
+
+/** OneMark 使用的 1×1 分隔线 PNG，通过 Size 拉伸为 534×0.8 的细线。 */
+const HR_LINE_PNG =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAAXNSR0IArs4c6QAAAAlwSFlzAAAOxAAADsQBlSsOGwAAABl0RVh0U29mdHdhcmUATWljcm9zb2Z0IE9mZmljZX/tNXEAAAAMSURBVBhXY3j37h0ABZgCy4Oh2ogAAAAASUVORK5CYII='
+
 /** `one:Image`：Mermaid 的位图数据放在 `one:Data` 中，源码与类型由外层 OE 的 Meta 保存。 */
 function imageXml(image: MermaidImage | null, ids: ObjectIds, source: string): string {
   const attrs = objectAttrs(ids, undefined, { role: 'Image', source })
@@ -233,17 +246,25 @@ function imageXml(image: MermaidImage | null, ids: ObjectIds, source: string): s
 }
 
 /**
- * 代码块与引用块共用的“无边框单格表格”容器。
+ * 代码块与引用块共用的单格表格容器。
+ * 默认隐藏边框；嵌套引用按 OneMark 导出的结构显示边框（`bordersVisible="true"`）。
  * `children` 延迟求值，保证 Table、Row、Cell 的 objectID 先于内部各行分配（与文档顺序一致）。
  */
-function singleCellTable(ids: ObjectIds, shadingColor: string, layoutAfter: string, source: string, children: () => string): string {
+function singleCellTable(
+  ids: ObjectIds,
+  shadingColor: string,
+  layoutAfter: string,
+  source: string,
+  children: () => string,
+  bordersVisible = false,
+): string {
   const table = objectAttrs(ids, undefined, { role: 'Table', source })
   const row = objectAttrs(ids, undefined, { role: 'Row', source })
   const cell = objectAttrs(ids, undefined, { role: 'Cell', source })
   return (
-    `<one:Table${table} bordersVisible="false" hasHeaderRow="false">` +
+    `<one:Table${table} bordersVisible="${bordersVisible ? 'true' : 'false'}" hasHeaderRow="false">` +
     `<one:Columns><one:Column index="0" width="534.0" isLocked="true"/></one:Columns>` +
-    `<one:Row${row}><one:Cell${cell} shadingColor="${shadingColor}">` +
+    `<one:Row${row} meetingContentType="${layoutAfter.replace(/\.0$/, '')}"><one:Cell${cell} shadingColor="${shadingColor}">` +
     `<one:OEChildren><one:ChildOELayout spaceAfter="${layoutAfter}" listSpacing="5.0"/>${children()}</one:OEChildren>` +
     `</one:Cell></one:Row></one:Table>`
   )
@@ -263,6 +284,7 @@ function headingXml(
   ids: ObjectIds,
   node: Extract<MdNode, { kind: 'heading' }>,
   extraChildren?: () => string,
+  quoteDepth = 0,
 ): string {
   const theme = opts.theme ?? DEFAULT_THEME
   const level = Math.min(6, Math.max(1, node.level))
@@ -273,7 +295,7 @@ function headingXml(
   const spacing = HEADING_SPACING[level] ?? HEADING_SPACING[6]
   const html = `<span style='font-weight:bold'>${node.html}</span>`
   const own = objectAttrs(ids, node.source)
-  const childContent = (node.children.length ? nodesXml(node.children, opts, ids) : '') + (extraChildren?.() ?? '')
+  const childContent = (node.children.length ? nodesXml(node.children, opts, ids, quoteDepth) : '') + (extraChildren?.() ?? '')
   const children = childContent ? `<one:OEChildren>${childContent}</one:OEChildren>` : ''
   return (
     `<one:OE${own} alignment="left" spaceBefore="${spacing.before}" spaceAfter="${spacing.before}" spaceBetween="${spacing.between}" quickStyleIndex="${quickStyle}"${attributes}>` +
@@ -331,13 +353,57 @@ function quoteParagraphXml(ids: ObjectIds, paragraph: Inline, children?: () => s
   return simpleObject(ids, QS.quote, '', textContent(paragraph.source, paragraph.html), paragraph.source, children)
 }
 
-function nodeXml(node: NonListMdNode, opts: BuildOptions, ids: ObjectIds, extraChildren?: () => string): string {
+function tocEntriesXml(entries: TocEntry[], ids: ObjectIds, counter: { value: number }): string {
+  return entries
+    .map((entry) => {
+      const index = counter.value++
+      const placeholder = `${TOC_LINK_PLACEHOLDER_PREFIX}${index}`
+      const source = `[${entry.text}](${placeholder})`
+      const own = objectAttrs(ids, source)
+      const linkHtml = `<a href="${placeholder}"><span style='font-family:"Microsoft YaHei"' lang=x-none>${escapeHtmlText(entry.text)}</span></a>`
+      const children = entry.children.length
+        ? `<one:OEChildren><one:ChildOELayout listSpacing="5.0" listAlignment="left"/>${tocEntriesXml(entry.children, ids, counter)}</one:OEChildren>`
+        : ''
+      return (
+        `<one:OE${own} alignment="left" spaceBefore="7.200000286102295" spaceAfter="2.0" spaceBetween="16.0" quickStyleIndex="${QS.ul}">` +
+        meta('omk-source', source) +
+        textRun(linkHtml) +
+        children +
+        '</one:OE>'
+      )
+    })
+    .join('')
+}
+
+function tocXml(node: Extract<MdNode, { kind: 'toc' }>, ids: ObjectIds): string {
+  const source = node.source || '[toc]'
+  const own = objectAttrs(ids, source)
+  const table = objectAttrs(ids, undefined, { role: 'Table', source })
+  const row = objectAttrs(ids, undefined, { role: 'Row', source })
+  const cell = objectAttrs(ids, undefined, { role: 'Cell', source })
+  const entries = tocEntriesXml(node.entries, ids, { value: 0 })
+  return (
+    `<one:OE${own} alignment="left">${meta('omk-source', source)}${meta('omk-type', 'toc')}` +
+    `<one:Table${table} bordersVisible="false" hasHeaderRow="false">` +
+    `<one:Columns><one:Column index="0" width="529.0" isLocked="true"/></one:Columns>` +
+    `<one:Row${row} meetingContentType="13"><one:Cell${cell}><one:OEChildren><one:ChildOELayout spaceAfter="13.0" listSpacing="5.0"/>${entries}</one:OEChildren></one:Cell></one:Row>` +
+    `</one:Table></one:OE>`
+  )
+}
+
+function nodeXml(
+  node: NonListMdNode,
+  opts: BuildOptions,
+  ids: ObjectIds,
+  extraChildren?: () => string,
+  quoteDepth = 0,
+): string {
   const theme = opts.theme ?? DEFAULT_THEME
   switch (node.kind) {
     case 'paragraph':
       return simpleObject(ids, QS.p, '', textContent(node.source, node.html), node.source, extraChildren)
     case 'heading':
-      return headingXml(opts, ids, node, extraChildren)
+      return headingXml(opts, ids, node, extraChildren, quoteDepth)
     case 'code': {
       const source = anchorSource(node)
       const own = objectAttrs(ids, undefined, { role: 'code', source })
@@ -348,17 +414,42 @@ function nodeXml(node: NonListMdNode, opts: BuildOptions, ids: ObjectIds, extraC
       )
       return `<one:OE${own} alignment="left" spaceBefore="8.8" spaceAfter="8.8">${meta('omk-type', `code-${node.lang}`)}${table}${oeChildrenXml(extraChildren)}</one:OE>`
     }
+    case 'toc':
+      return tocXml(node, ids)
+    case 'frontmatter':
+      return ''
+    case 'hr': {
+      const own = objectAttrs(ids, node.source)
+      const image = objectAttrs(ids, undefined, { role: 'Image', source: node.source })
+      return (
+        `<one:OE${own} alignment="center" spaceBefore="22.0" spaceAfter="22.0">` +
+        meta('omk-type', 'hr') +
+        meta('omk-source', node.source) +
+        `<one:Image${image}><one:Size width="534.0" height="0.800000011920929" isSetByUser="true"/><one:Data>${HR_LINE_PNG}</one:Data></one:Image>` +
+        '</one:OE>'
+      )
+    }
     case 'blockquote': {
       const source = anchorSource(node)
       const own = objectAttrs(ids, undefined, { role: 'blockquote', source })
-      const table = singleCellTable(ids, theme.quoteBackground, '12.0', source, () => {
-        const items: SequenceItem[] = [
-          ...node.paragraphs.map((paragraph): SequenceItem => ({ kind: 'quoteParagraph', paragraph })),
-          ...node.children.map((child): SequenceItem => ({ kind: 'node', node: child })),
-        ]
-        return renderSequence(items, opts, ids)
-      })
-      return `<one:OE${own} alignment="left" spaceBefore="8.8" spaceAfter="8.8">${meta('omk-type', 'blockquote')}${table}${oeChildrenXml(extraChildren)}</one:OE>`
+      // 嵌套引用（引用块内的引用块）：外层 OE 段前 5.5，表格边框可见，与 OneMark 导出对齐
+      const nested = quoteDepth > 0
+      const table = singleCellTable(
+        ids,
+        theme.quoteBackground,
+        '12.0',
+        source,
+        () => {
+          const items: SequenceItem[] = [
+            ...node.paragraphs.map((paragraph): SequenceItem => ({ kind: 'quoteParagraph', paragraph })),
+            ...node.children.map((child): SequenceItem => ({ kind: 'node', node: child })),
+          ]
+          return renderSequence(items, opts, ids, quoteDepth + 1)
+        },
+        nested,
+      )
+      const spaceBefore = nested ? '5.5' : '8.8'
+      return `<one:OE${own} alignment="left" spaceBefore="${spaceBefore}" spaceAfter="8.8">${meta('omk-type', 'blockquote')}${table}${oeChildrenXml(extraChildren)}</one:OE>`
     }
     case 'table': {
       const columns = Math.max(1, ...node.rows.map((row) => row.length))
@@ -430,7 +521,7 @@ function listContainerXml(lists: ListNode[], opts: BuildOptions, ids: ObjectIds)
  * 而是由宿主块在自身 OEChildren 中传入列表项，使其比普通段落深一层，和 OneNote 手动输入的列表一致，
  * 同时不会额外产生空段落行。只有列表位于序列开头、没有可挂载的前驱块时才生成空的列表容器 OE。
  */
-function renderSequence(items: SequenceItem[], opts: BuildOptions, ids: ObjectIds): string {
+function renderSequence(items: SequenceItem[], opts: BuildOptions, ids: ObjectIds, quoteDepth = 0): string {
   const out: string[] = []
   let index = 0
   while (index < items.length) {
@@ -457,7 +548,7 @@ function renderSequence(items: SequenceItem[], opts: BuildOptions, ids: ObjectId
     const children = following.length ? () => listItemsXml(following, opts, ids) : undefined
     const xml =
       item.kind === 'node'
-        ? nodeXml(item.node as NonListMdNode, opts, ids, children)
+        ? nodeXml(item.node as NonListMdNode, opts, ids, children, quoteDepth)
         : quoteParagraphXml(ids, item.paragraph, children)
     if (xml) out.push(xml)
     else if (following.length) out.push(listContainerXml(following, opts, ids))
@@ -466,11 +557,12 @@ function renderSequence(items: SequenceItem[], opts: BuildOptions, ids: ObjectId
   return out.join('')
 }
 
-function nodesXml(nodes: MdNode[], opts: BuildOptions, ids: ObjectIds): string {
+function nodesXml(nodes: MdNode[], opts: BuildOptions, ids: ObjectIds, quoteDepth = 0): string {
   return renderSequence(
     nodes.map((node): SequenceItem => ({ kind: 'node', node })),
     opts,
     ids,
+    quoteDepth,
   )
 }
 
@@ -482,7 +574,7 @@ export function buildOutlineChildrenXml(nodes: MdNode[], options: BuildOptions =
   return nodesXml(nodes, options, createObjectIds(options.objectIds))
 }
 
-function pageStylesXml(): string {
+function pageStylesXml(frontMatter?: string): string {
   return (
     '<one:TagDef index="0" type="99" symbol="3" fontColor="automatic" highlightColor="none" name="To Do"/>' +
     QUICK_STYLE_DEFS.map(
@@ -492,7 +584,8 @@ function pageStylesXml(): string {
     PAGE_STYLE_META.map(([name, content]) => meta(name, content)).join('') +
     meta('omk-schema', '2') +
     meta('omk-font', '{&quot;fontSize&quot;:&quot;11pt&quot;,&quot;color&quot;:&quot;automatic&quot;,&quot;lang&quot;:&quot;&quot;,&quot;font&quot;:&quot;Calibri&quot;}') +
-    meta('omk-theme', 'default')
+    meta('omk-theme', 'default') +
+    (frontMatter ? meta('omk-frontmatter', frontMatter) : '')
   )
 }
 
@@ -515,10 +608,11 @@ export function buildPageXml(nodes: MdNode[], options: PageXmlOptions): string {
   const titleAttrs = objectAttrs(ids)
   const outlineAttrs = objectAttrs(ids)
   const body = nodesXml(nodes, options, ids)
+  const frontMatter = nodes.find((node): node is Extract<MdNode, { kind: 'frontmatter' }> => node.kind === 'frontmatter')?.source
   return (
     `<?xml version="1.0"?>` +
     `<one:Page xmlns:one="${ONE_NAMESPACE}" ID="${escapeXmlAttribute(options.pageId)}" name="${name}" lang="${lang}">` +
-    pageStylesXml() +
+    pageStylesXml(frontMatter) +
     `<one:Title lang="${lang}"><one:OE${titleAttrs} alignment="left" quickStyleIndex="${QS.title}">${textRun(options.name)}</one:OE></one:Title>` +
     `<one:Outline${outlineAttrs}>` +
     `<one:Position x="36.0" y="122.400001525879" z="0"/><one:Size width="540.0" height="714.166259765625" isSetByUser="true"/>` +

@@ -335,7 +335,9 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
         }
 
         // 写回失败时 Bridge 返回 { "error": "..." }，ParseSnapshot 会抛出其中文说明
-        ParseSnapshot(bridge.UpdateActivePage(response.Xml!));
+        var written = ParseSnapshot(bridge.UpdateActivePage(response.Xml!));
+        if (response.Xml!.IndexOf("markdownaddin.invalid/toc/", StringComparison.Ordinal) >= 0)
+            bridge.ResolveTocLinks(written.PageId);
         Log($"Action {action} done: {response.Message}");
     }
 
@@ -370,6 +372,11 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
                 if (string.IsNullOrWhiteSpace(created.PageId))
                     throw new InvalidOperationException("OneNote 没有返回新页面 ID");
                 ParseSnapshot(bridge.WritePage(created.PageId, response.Xml!));
+                if (response.Xml!.IndexOf("markdownaddin.invalid/toc/", StringComparison.Ordinal) >= 0)
+                {
+                    try { bridge.ResolveTocLinks(created.PageId); }
+                    catch (Exception tocEx) { Log($"Action importMarkdown resolve toc failed file={importPath}: {tocEx}"); }
+                }
                 succeeded++;
                 lastCreatedPageId = created.PageId;
                 Log($"Action importMarkdown created page id={created.PageId} title={title} chars={response.Xml!.Length}");

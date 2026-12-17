@@ -21,6 +21,13 @@ export interface ListItem {
   children: ListItem[]
 }
 
+/** `[toc]` 目录条目：按标题层级嵌套。 */
+export interface TocEntry {
+  level: number
+  text: string
+  children: TocEntry[]
+}
+
 /** Mermaid 渲染后的位图；base64 不含 data URL 前缀。 */
 export interface MermaidImage {
   format: 'png' | 'svg'
@@ -42,6 +49,8 @@ export type MdNode =
       level: number
       source: string
       html: string
+      /** 标题的纯文本内容，供 `[toc]` 目录使用。 */
+      text?: string
       /** 可选：把后续内容作为该标题的子节点（OneNote 大纲层级）。 */
       children: MdNode[]
     }
@@ -51,6 +60,23 @@ export type MdNode =
       paragraphs: Inline[]
       /** 引用块内的列表、代码块等子块；段落放在 `paragraphs` 中。 */
       children: MdNode[]
+    }
+  | {
+      kind: 'toc'
+      /** 占位符原文（通常是 `[toc]`）。 */
+      source: string
+      /** 由文档中全部标题生成的目录树。 */
+      entries: TocEntry[]
+    }
+  | {
+      kind: 'frontmatter'
+      /** 原始 YAML 前置元数据块（含首尾 `---` 分隔符）。 */
+      source: string
+    }
+  | {
+      kind: 'hr'
+      /** 分隔线源码（如 `---`）。 */
+      source: string
     }
   | { kind: 'list'; ordered: boolean; items: ListItem[] }
   | { kind: 'mermaid'; source: string; image: MermaidImage | null }
