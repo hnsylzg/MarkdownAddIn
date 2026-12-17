@@ -63,7 +63,8 @@ internal sealed class ConverterHost : Form
         string pageXml,
         string? selectionXml,
         string? markdown = null,
-        string? pageName = null)
+        string? pageName = null,
+        string? baseDir = null)
     {
         if (!_ready.Task.IsCompleted)
         {
@@ -78,7 +79,7 @@ internal sealed class ConverterHost : Form
         var id = Interlocked.Increment(ref _nextRequestId);
         var pending = new TaskCompletionSource<ConversionResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[id] = pending;
-        var payload = JsonSerializer.Serialize(new { id, action, pageXml, selectionXml, markdown, pageName });
+        var payload = JsonSerializer.Serialize(new { id, action, pageXml, selectionXml, markdown, pageName, baseDir });
         try
         {
             core.PostWebMessageAsJson(payload);

@@ -338,6 +338,11 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
         var written = ParseSnapshot(bridge.UpdateActivePage(response.Xml!));
         if (response.Xml!.IndexOf("markdownaddin.invalid/toc/", StringComparison.Ordinal) >= 0)
             bridge.ResolveTocLinks(written.PageId);
+        if (response.Xml!.IndexOf("markdownaddin-image-src", StringComparison.Ordinal) >= 0)
+        {
+            try { bridge.ResolveImages(written.PageId, string.Empty); }
+            catch (Exception imageEx) { Log($"Action {action} resolve images failed: {imageEx}"); }
+        }
         Log($"Action {action} done: {response.Message}");
     }
 
@@ -359,9 +364,10 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
                 using (var reader = new StreamReader(importPath, Encoding.UTF8, true))
                     markdown = reader.ReadToEnd();
                 var title = ImportPageTitle(importPath);
+                var baseDir = Path.GetDirectoryName(Path.GetFullPath(importPath)) ?? string.Empty;
                 Log($"Action importMarkdown file={importPath} title={title} chars={markdown.Length}");
 
-                var response = await converter.ConvertAsync("importMarkdown", ImportPlaceholderPageXml, null, markdown, title);
+                var response = await converter.ConvertAsync("importMarkdown", ImportPlaceholderPageXml, null, markdown, title, baseDir);
                 if (!response.Ok)
                     throw new InvalidOperationException(string.IsNullOrWhiteSpace(response.Error) ? "转换失败" : response.Error);
                 if (!response.Changed || string.IsNullOrWhiteSpace(response.Xml))
@@ -376,6 +382,11 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
                 {
                     try { bridge.ResolveTocLinks(created.PageId); }
                     catch (Exception tocEx) { Log($"Action importMarkdown resolve toc failed file={importPath}: {tocEx}"); }
+                }
+                if (response.Xml!.IndexOf("markdownaddin-image-src", StringComparison.Ordinal) >= 0)
+                {
+                    try { bridge.ResolveImages(created.PageId, baseDir); }
+                    catch (Exception imageEx) { Log($"Action importMarkdown resolve images failed file={importPath}: {imageEx}"); }
                 }
                 succeeded++;
                 lastCreatedPageId = created.PageId;

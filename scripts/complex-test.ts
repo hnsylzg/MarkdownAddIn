@@ -402,7 +402,48 @@ assert.ok(hrCase.xml.includes('<one:Size width="534.0" height="0.800000011920929
 assert.ok(hrCase.xml.includes('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1Pe'), '分隔线应使用内嵌 PNG')
 assert.ok(nodesToPreviewHtml(hrNodes).includes('<hr/>'), '预览应显示分隔线')
 
-// 10. Mermaid：前端渲染的 PNG Base64 写入 one:Image，源码可还原
+// 10. 本地图片：生成占位 Image 与源路径 Meta，导出时可还原源码
+const imageMd = '![图片说明](assets/logo.png "示例图")'
+const imageNodes = await markdownToNodes(imageMd)
+assert.equal(imageNodes[0]?.kind, 'image', '独立图片段落应解析为 image 节点')
+if (imageNodes[0]?.kind === 'image') {
+  assert.equal(imageNodes[0].src, 'assets/logo.png')
+  assert.equal(imageNodes[0].alt, '图片说明')
+  assert.equal(imageNodes[0].title, '示例图')
+}
+const imageCase = await checkRoundTrip('本地图片', imageMd)
+assert.ok(imageCase.xml.includes('<one:Meta name="omk-type" content="image"/>'), '图片缺少 omk-type=image')
+assert.ok(imageCase.xml.includes('<one:Meta name="omk-source" content="![图片说明](assets/logo.png &quot;示例图&quot;)"/>'), '图片缺少 omk-source')
+assert.ok(imageCase.xml.includes('<one:Meta name="markdownaddin-image-src" content="assets/logo.png"/>'), '图片缺少待解析的图片路径 Meta')
+assert.ok(imageCase.xml.includes('<one:Image'), '图片缺少 one:Image 占位')
+assert.ok(nodesToPreviewHtml(imageNodes).includes('src="assets/logo.png"'), '预览应输出图片 src')
+
+// 11. 居中 HTML 块（常见于图片标题）
+const centeredMd = ['<div align="center">', '图 3.3.1-1、vim 数种模式的相互关系', '</div>'].join('\n')
+const centeredNodes = await markdownToNodes(centeredMd)
+assert.equal(centeredNodes[0]?.kind, 'paragraph', '居中 div 文字应解析为段落')
+if (centeredNodes[0]?.kind === 'paragraph') {
+  assert.equal(centeredNodes[0].align, 'center', '居中 div 段落应标记居中')
+  assert.equal(centeredNodes[0].text, '图 3.3.1-1、vim 数种模式的相互关系')
+  assert.ok(centeredNodes[0].html.includes('图 3.3.1-1'), '居中 div 内容应被渲染')
+  assert.ok(!centeredNodes[0].html.includes('&lt;div'), '居中 div 标签不应作为文本显示')
+}
+const centeredCase = await checkRoundTrip('居中 HTML 块', centeredMd)
+assert.ok(centeredCase.xml.includes('<one:OE objectID=') || centeredCase.xml.includes('<one:OE '), '页面应包含居中段落 OE')
+assert.ok(centeredCase.xml.includes('alignment="center"'), '居中 div 段落应写入 alignment="center"')
+const centeredPreview = nodesToPreviewHtml(centeredNodes)
+assert.ok(centeredPreview.includes('text-align:center') && centeredPreview.includes('图 3.3.1-1'), '预览应居中显示标题文字')
+const divImageMd = ['<div align="center">', '![图](assets/logo.png)', '</div>'].join('\n')
+const divImageNodes = await markdownToNodes(divImageMd)
+assert.equal(divImageNodes[0]?.kind, 'image', '居中 div 内的 Markdown 图片应解析为 image 节点')
+if (divImageNodes[0]?.kind === 'image') {
+  assert.equal(divImageNodes[0].src, 'assets/logo.png')
+  assert.equal(divImageNodes[0].alt, '图')
+}
+const divImageCase = await checkRoundTrip('居中 div 图片', divImageMd)
+assert.ok(divImageCase.xml.includes('markdownaddin-image-src'), '居中 div 图片应写入待解析路径 Meta')
+
+// 12. Mermaid：前端渲染的 PNG Base64 写入 one:Image，源码可还原
 const mermaidSource = 'graph TD\n  A[开始] --> B{判断}\n  B -->|是| C[结束]'
 const mermaidNodes: MdNode[] = [
   {

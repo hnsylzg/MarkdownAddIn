@@ -11,6 +11,7 @@ interface ConverterRequest {
   selectionXml?: string
   markdown?: string
   pageName?: string
+  baseDir?: string
 }
 
 interface ConverterResponse {
@@ -43,6 +44,7 @@ if (webview) {
           selectionXml: typed.selectionXml,
           markdown: typed.markdown,
           pageName: typed.pageName,
+          baseDir: typed.baseDir,
         })
         const response: ConverterResponse = {
           id: typed.id,

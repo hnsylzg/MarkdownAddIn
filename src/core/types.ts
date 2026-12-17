@@ -28,13 +28,16 @@ export interface TocEntry {
   children: TocEntry[]
 }
 
-/** Mermaid 渲染后的位图；base64 不含 data URL 前缀。 */
-export interface MermaidImage {
+/** 内嵌到 OneNote 的位图；base64 不含 data URL 前缀。 */
+export interface EmbeddedImage {
   format: 'png' | 'svg'
   data: string
   width: number
   height: number
 }
+
+/** 兼容旧名称（Mermaid 图表位图）。 */
+export type MermaidImage = EmbeddedImage
 
 export type MdNode =
   | {
@@ -43,6 +46,8 @@ export type MdNode =
       /** 不含列表标记、引用前缀与缩进的行内 Markdown；列表项与引用段落的 `omk-source` 使用它。 */
       text: string
       html: string
+      /** 来自 `<div align="center">` 等 HTML 块时的段落对齐方式。 */
+      align?: 'left' | 'center' | 'right'
     }
   | {
       kind: 'heading'
@@ -80,6 +85,17 @@ export type MdNode =
     }
   | { kind: 'list'; ordered: boolean; items: ListItem[] }
   | { kind: 'mermaid'; source: string; image: MermaidImage | null }
+  | {
+      kind: 'image'
+      /** 原始 Markdown 图片语法。 */
+      source: string
+      /** 图片路径（相对 Markdown 文件或绝对路径）。 */
+      src: string
+      alt: string
+      title?: string
+      /** 宿主解析本地图片后填充；未解析时为 null，由 builder 写入占位图。 */
+      image: EmbeddedImage | null
+    }
   /** `rows[r][c]`；第一行视为表头。 */
   | { kind: 'table'; rows: Inline[][] }
   | { kind: 'math'; display: boolean; source: string; tex: string; html: string }

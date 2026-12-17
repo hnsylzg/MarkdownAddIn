@@ -1,3 +1,6 @@
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Xml;
@@ -229,6 +232,109 @@ public sealed class MarkdownAddInBridge
     });
 
     private const string TocPlaceholderPrefix = "https://markdownaddin.invalid/toc/";
+    private const string ImageSrcMeta = "markdownaddin-image-src";
+    private const double ImageMaxWidthPt = 520.0;
+    private const double ImagePxToPt = 0.75;
+
+    /// <summary>
+    /// 把 Markdown 图片节点中的本地路径解析为内嵌在 OneNote 页面里的 PNG 数据。
+    /// 相对路径按传入的 baseDir（导入文件目录）或页面 Meta `omk-cwd` 解析。
+    /// </summary>
+    public string ResolveImages(string pageId, string baseDir = "") => Invoke("解析图片", () =>
+    {
+        lock (_sync)
+        {
+            return WithApplication(app => ResolveImagesCore(app, pageId, baseDir));
+        }
+    });
+
+    private static string ResolveImagesCore(OneNote.IApplication app, string pageId, string baseDir)
+    {
+        var target = Require(pageId, "缺少页面 ID");
+        var xml = GetPageXml(app, target, OneNote.PageInfo.piBasic);
+        var doc = ParseXml(xml, "页面 XML");
+        var root = doc.Root ?? throw new InvalidOperationException("页面 XML 缺少根节点");
+        var ns = root.Name.Namespace;
+        var entries = doc.Descendants(ns + "OE")
+            .Select(oe => new { Element = oe, Src = MetaContent(oe, ns, ImageSrcMeta) })
+            .Where(item => !string.IsNullOrWhiteSpace(item.Src))
+            .ToList();
+        if (entries.Count == 0)
+            return PageJson(target, PageName(xml) ?? string.Empty, xml, Modified(xml));
+
+        var effectiveBase = string.IsNullOrWhiteSpace(baseDir)
+            ? MetaContent(root, ns, "omk-cwd") ?? string.Empty
+            : baseDir;
+        var changed = false;
+        foreach (var item in entries)
+        {
+            var entry = item.Element;
+            var src = item.Src!.Trim();
+            if (src.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                src.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                src.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var path = ResolveImagePath(src, effectiveBase);
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) continue;
+            try
+            {
+                using var image = Image.FromFile(path!);
+                var naturalWidth = Math.Max(1, image.Width) * ImagePxToPt;
+                var naturalHeight = Math.Max(1, image.Height) * ImagePxToPt;
+                var scale = Math.Min(1.0, ImageMaxWidthPt / naturalWidth);
+                var width = Math.Max(1.0, Math.Round(naturalWidth * scale * 10.0) / 10.0);
+                var height = Math.Max(1.0, Math.Round(naturalHeight * scale * 10.0) / 10.0);
+                string base64;
+                using (var stream = new MemoryStream())
+                {
+                    image.Save(stream, ImageFormat.Png);
+                    base64 = Convert.ToBase64String(stream.ToArray());
+                }
+
+                var imageNode = entry.Element(ns + "Image");
+                if (imageNode == null)
+                {
+                    imageNode = new XElement(ns + "Image");
+                    entry.Add(imageNode);
+                }
+                imageNode.SetAttributeValue("format", "png");
+                imageNode.RemoveNodes();
+                imageNode.Add(new XElement(ns + "Size",
+                    new XAttribute("width", width.ToString("0.###", CultureInfo.InvariantCulture)),
+                    new XAttribute("height", height.ToString("0.###", CultureInfo.InvariantCulture)),
+                    new XAttribute("isSetByUser", "true")));
+                imageNode.Add(new XElement(ns + "Data", base64));
+                entry.Elements(ns + "Meta")
+                    .FirstOrDefault(m => (string?)m.Attribute("name") == ImageSrcMeta)
+                    ?.Remove();
+                changed = true;
+            }
+            catch
+            {
+                // 单张图片损坏或无法读取时跳过，不影响其他内容和整页导入
+            }
+        }
+
+        if (!changed)
+            return PageJson(target, PageName(xml) ?? string.Empty, xml, Modified(xml));
+        UpdatePageContent(app, doc.ToString(SaveOptions.DisableFormatting));
+        var readback = GetPageXml(app, target, OneNote.PageInfo.piBasic);
+        return PageJson(target, PageName(readback) ?? string.Empty, readback, Modified(readback));
+    }
+
+    private static string? ResolveImagePath(string src, string baseDir)
+    {
+        var value = src.Trim();
+        if (value.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+        {
+            try { value = new Uri(value).LocalPath; }
+            catch { return null; }
+        }
+        value = Uri.UnescapeDataString(value);
+        if (Path.IsPathRooted(value)) return Path.GetFullPath(value);
+        if (string.IsNullOrWhiteSpace(baseDir)) return null;
+        return Path.GetFullPath(Path.Combine(baseDir, value.Replace('/', Path.DirectorySeparatorChar)));
+    }
 
     /// <summary>
     /// 写回后把 [toc] 目录条目中的占位链接替换为 OneNote 页内链接。

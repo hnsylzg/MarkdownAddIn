@@ -38,6 +38,8 @@ export interface InPlaceRequest {
   markdown?: string
   /** 导入后新页面的标题；未提供时回退到当前页名称。 */
   pageName?: string
+  /** 导入的 Markdown 文件所在目录，用于解析相对图片路径。 */
+  baseDir?: string
 }
 
 export interface InPlaceResult {
@@ -714,7 +716,8 @@ export async function runInPlaceConversion(
     const name = root.getAttribute('name') ?? ''
     const lang = root.getAttribute('lang') ?? 'zh-CN'
     const objectIds = /\bobjectID="/.test(pageXml) ? createSyncPlan(pageXml, nodes, parse) : undefined
-    const xml = buildPageXml(nodes, { pageId, name, lang, objectIds })
+    const cwd = metaValue(pageDoc.documentElement, 'omk-cwd') ?? undefined
+    const xml = buildPageXml(nodes, { pageId, name, lang, objectIds, cwd })
     return { xml, changed: true, message: '当前页已全部转换为 OneNote 渲染内容' }
   }
 
@@ -725,7 +728,7 @@ export async function runInPlaceConversion(
     const root = pageDoc.documentElement
     const name = (request.pageName ?? '').trim() || root.getAttribute('name') || 'Markdown'
     const lang = root.getAttribute('lang') ?? 'zh-CN'
-    const xml = buildPageXml(nodes, { pageId: '', name, lang })
+    const xml = buildPageXml(nodes, { pageId: '', name, lang, cwd: request.baseDir })
     return { xml, changed: true, message: '已生成新页面的 Markdown 渲染内容' }
   }
 

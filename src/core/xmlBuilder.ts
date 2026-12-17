@@ -210,10 +210,11 @@ function simpleObject(
   inner: string,
   omkSource?: string,
   children?: () => string,
+  alignment = 'left',
 ): string {
   // 先分配宿主 OE 的 objectID，再延迟生成子节点，保持与文档顺序一致
   const own = objectAttrs(ids, omkSource)
-  return `<one:OE${own} alignment="left" spaceBefore="5.5" spaceAfter="5.5" spaceBetween="16.0" quickStyleIndex="${quickStyle}"${attributes}>${inner}${oeChildrenXml(children)}</one:OE>`
+  return `<one:OE${own} alignment="${alignment}" spaceBefore="5.5" spaceAfter="5.5" spaceBetween="16.0" quickStyleIndex="${quickStyle}"${attributes}>${inner}${oeChildrenXml(children)}</one:OE>`
 }
 
 function textContent(source: string, html: string): string {
@@ -401,7 +402,7 @@ function nodeXml(
   const theme = opts.theme ?? DEFAULT_THEME
   switch (node.kind) {
     case 'paragraph':
-      return simpleObject(ids, QS.p, '', textContent(node.source, node.html), node.source, extraChildren)
+      return simpleObject(ids, QS.p, '', textContent(node.source, node.html), node.source, extraChildren, node.align ?? 'left')
     case 'heading':
       return headingXml(opts, ids, node, extraChildren, quoteDepth)
     case 'code': {
@@ -499,6 +500,23 @@ function nodeXml(
         '</one:OE>'
       )
     }
+    case 'image': {
+      const own = objectAttrs(ids, node.source)
+      const imageAttrs = objectAttrs(ids, undefined, { role: 'Image', source: node.source })
+      const image = node.image ?? { format: 'png' as const, data: TRANSPARENT_PNG, width: 1, height: 1 }
+      return (
+        `<one:OE${own} alignment="center" spaceBefore="8.8" spaceAfter="8.8">` +
+        meta('omk-type', 'image') +
+        meta('omk-source', node.source) +
+        meta('markdownaddin-image-src', node.src) +
+        `<one:Image${imageAttrs} format="${image.format}">` +
+        `<one:Size width="${image.width}" height="${image.height}" isSetByUser="true"/>` +
+        `<one:Data>${image.data}</one:Data>` +
+        '</one:Image>' +
+        oeChildrenXml(extraChildren) +
+        '</one:OE>'
+      )
+    }
   }
 }
 
@@ -574,7 +592,7 @@ export function buildOutlineChildrenXml(nodes: MdNode[], options: BuildOptions =
   return nodesXml(nodes, options, createObjectIds(options.objectIds))
 }
 
-function pageStylesXml(frontMatter?: string): string {
+function pageStylesXml(frontMatter?: string, cwd?: string): string {
   return (
     '<one:TagDef index="0" type="99" symbol="3" fontColor="automatic" highlightColor="none" name="To Do"/>' +
     QUICK_STYLE_DEFS.map(
@@ -585,6 +603,7 @@ function pageStylesXml(frontMatter?: string): string {
     meta('omk-schema', '2') +
     meta('omk-font', '{&quot;fontSize&quot;:&quot;11pt&quot;,&quot;color&quot;:&quot;automatic&quot;,&quot;lang&quot;:&quot;&quot;,&quot;font&quot;:&quot;Calibri&quot;}') +
     meta('omk-theme', 'default') +
+    (cwd ? meta('omk-cwd', cwd) : '') +
     (frontMatter ? meta('omk-frontmatter', frontMatter) : '')
   )
 }
@@ -593,6 +612,8 @@ export interface PageXmlOptions extends BuildOptions {
   pageId: string
   name: string
   lang?: string
+  /** 导入 Markdown 文件的所在目录，用于解析相对图片路径。 */
+  cwd?: string
 }
 
 /**
@@ -612,7 +633,7 @@ export function buildPageXml(nodes: MdNode[], options: PageXmlOptions): string {
   return (
     `<?xml version="1.0"?>` +
     `<one:Page xmlns:one="${ONE_NAMESPACE}" ID="${escapeXmlAttribute(options.pageId)}" name="${name}" lang="${lang}">` +
-    pageStylesXml(frontMatter) +
+    pageStylesXml(frontMatter, options.cwd) +
     `<one:Title lang="${lang}"><one:OE${titleAttrs} alignment="left" quickStyleIndex="${QS.title}">${textRun(options.name)}</one:OE></one:Title>` +
     `<one:Outline${outlineAttrs}>` +
     `<one:Position x="36.0" y="122.400001525879" z="0"/><one:Size width="540.0" height="714.166259765625" isSetByUser="true"/>` +

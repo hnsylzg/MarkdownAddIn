@@ -455,6 +455,23 @@ async function readBlock(tokens: Token[], i: number): Promise<BlockResult> {
         const tex = displayMath[1].trim()
         return { node: { kind: 'math', display: true, source, tex, html: mathFragment(tex, true) }, next: i + 3 }
       }
+      const children = inline.children ?? []
+      if (children.length === 1 && children[0]?.type === 'image') {
+        const image = children[0]
+        const src = image.attrGet('src')
+        const title = image.attrGet('title')
+        return {
+          node: {
+            kind: 'image',
+            source,
+            src: src === null ? '' : String(src),
+            alt: image.content,
+            title: title === null ? undefined : String(title),
+            image: null,
+          },
+          next: i + 3,
+        }
+      }
       return { node: { kind: 'paragraph', source, text: inline.content, html: await renderInline(inline) }, next: i + 3 }
     }
     case 'hr':
@@ -500,9 +517,53 @@ async function readBlock(tokens: Token[], i: number): Promise<BlockResult> {
       return { node: { kind: 'table', rows }, next: j + 1 }
     }
     case 'html_block': {
-      // html 选项开启后块级 HTML 会变成 html_block；按字面文本保留，避免内容丢失
+      // html 选项开启后块级 HTML 会变成 html_block：解析常见的居中容器（div/p/center）与块内图片
       const source = sourceOf(token)
-      return { node: { kind: 'paragraph', source, text: source, html: escapeHtml(source) }, next: i + 1 }
+      const content = token.content ?? source
+      const trimmed = content.trim()
+      const wrapper = /^<\s*(div|p|center)\b([^>]*)>([\s\S]*?)<\s*\/\s*\1\s*>$/i.exec(trimmed)
+      const wrapperTag = wrapper?.[1]?.toLowerCase()
+      const wrapperAttrs = wrapper?.[2] ?? ''
+      const centered = wrapper
+        ? wrapperTag === 'center' || /\balign\s*=\s*["']?center["']?/i.test(wrapperAttrs) || /text-align\s*:\s*center/i.test(wrapperAttrs)
+        : false
+      const inner = (wrapper ? wrapper[3] ?? '' : trimmed).trim()
+      const markdownImage = parseMarkdownImage(inner)
+      if (markdownImage) {
+        return {
+          node: { kind: 'image', source, ...markdownImage, image: null },
+          next: i + 1,
+        }
+      }
+      const htmlImage = /^<\s*img\b([^>]*)\/?\s*>$/i.exec(inner)
+      if (htmlImage) {
+        const attrs = htmlImage[1] ?? ''
+        const attr = (name: string) => {
+          const match = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(attrs)
+          return match ? (match[1] ?? match[2] ?? match[3] ?? '') : undefined
+        }
+        const src = attr('src')
+        if (src) {
+          return {
+            node: { kind: 'image', source, src, alt: attr('alt') ?? '', title: attr('title'), image: null },
+            next: i + 1,
+          }
+        }
+      }
+      if (inner) {
+        const inline = markdownInline(inner)
+        return {
+          node: {
+            kind: 'paragraph',
+            source,
+            text: inner,
+            html: await renderInline(inline),
+            ...(centered ? { align: 'center' as const } : {}),
+          },
+          next: i + 1,
+        }
+      }
+      return { node: { kind: 'paragraph', source, text: '', html: '' }, next: i + 1 }
     }
     default:
       return { node: null, next: i + 1 }
@@ -541,6 +602,14 @@ async function readList(tokens: Token[], open: number, ordered: boolean): Promis
 const inlineParser = createMarkdownIt()
 function markdownInline(text: string): Token {
   return inlineParser.parseInline(text, {})[0]
+}
+
+function parseMarkdownImage(markdown: string): { src: string; alt: string; title?: string } | null {
+  const match = /^!\[([^\]]*)\]\(\s*(<[^>]*>|[^\s)]+)(?:\s+["']([^"']*)["'])?\s*\)$/.exec(markdown.trim())
+  if (!match) return null
+  const rawSrc = match[2] ?? ''
+  const src = rawSrc.startsWith('<') && rawSrc.endsWith('>') ? rawSrc.slice(1, -1) : rawSrc
+  return { src, alt: match[1] ?? '', title: match[3] }
 }
 
 function inlinePlainText(token: Token): string {
@@ -644,7 +713,7 @@ export function nodesToPreviewHtml(nodes: MdNode[]): string {
     .map((node) => {
       switch (node.kind) {
         case 'paragraph':
-          return `<p>${mathForPreview(node.html)}</p>`
+          return `<p${node.align ? ` style="text-align:${node.align}"` : ''}>${mathForPreview(node.html)}</p>`
         case 'heading':
           return `<h${node.level}>${mathForPreview(node.html)}</h${node.level}>`
         case 'code':
@@ -677,6 +746,8 @@ export function nodesToPreviewHtml(nodes: MdNode[]): string {
           return node.image
             ? `<img class="mermaid" src="data:image/${node.image.format};base64,${node.image.data}" width="${node.image.width}" height="${node.image.height}" alt="mermaid"/>`
             : `<pre class="mermaid-pending" data-lang="mermaid">${escapeHtml(node.source)}</pre>`
+        case 'image':
+          return `<img class="markdown-image" src="${escapeHtml(node.src)}" alt="${escapeHtml(node.alt)}"${node.title ? ` title="${escapeHtml(node.title)}"` : ''}/>`
       }
     })
     .join('\n')

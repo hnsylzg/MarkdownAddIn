@@ -80,6 +80,14 @@ function toInline(oe: Element): Inline {
   return { source: metaValue(oe, 'omk-source') ?? '', html: textHtml(oe) }
 }
 
+function parseImageSource(source: string): { src: string; alt: string; title?: string } {
+  const match = /^!\[([^\]]*)\]\(\s*(<[^>]*>|[^\s)]+)(?:\s+["']([^"']*)["'])?\s*\)$/.exec(source.trim())
+  if (!match) return { src: '', alt: '' }
+  const rawSrc = match[2] ?? ''
+  const src = rawSrc.startsWith('<') && rawSrc.endsWith('>') ? rawSrc.slice(1, -1) : rawSrc
+  return { src, alt: match[1] ?? '', title: match[3] }
+}
+
 type List = Extract<MdNode, { kind: 'list' }>
 const isList = (node: MdNode): node is List => node.kind === 'list'
 
@@ -114,6 +122,26 @@ function readObject(oe: Element, warnings: string[]): { node: MdNode | null; pen
   }
   if (type === 'hr') {
     return { pendingChildren, node: { kind: 'hr', source: source ?? '---' } }
+  }
+  if (type === 'image') {
+    const image = childByLocalName(oe, 'Image')
+    const data = image ? childByLocalName(image, 'Data')?.textContent?.trim() ?? '' : ''
+    const size = image && childByLocalName(image, 'Size')
+    const number = (name: string) => Number(size?.getAttribute(name)) || 1
+    const parsed = parseImageSource(source ?? '')
+    return {
+      pendingChildren,
+      node: {
+        kind: 'image',
+        source: source ?? '',
+        src: parsed.src,
+        alt: parsed.alt,
+        title: parsed.title,
+        image: data
+          ? { format: image?.getAttribute('format') === 'svg' ? 'svg' : 'png', data, width: number('width'), height: number('height') }
+          : null,
+      },
+    }
   }
   if (type === 'latex') {
     return { pendingChildren, node: { kind: 'math', display: true, source: source ?? '', tex: '', html: textHtml(oe) } }
@@ -261,6 +289,9 @@ export function nodesToMarkdown(nodes: MdNode[]): string {
         break
       case 'mermaid':
         blocks.push(['```mermaid', node.source, '```'].join('\n'))
+        break
+      case 'image':
+        blocks.push(node.source)
         break
     }
   }
