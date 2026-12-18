@@ -171,6 +171,7 @@ export function sourcesFromNodes(nodes: MdNode[]): string[] {
           break
         case 'math':
         case 'mermaid':
+        case 'markmap':
         case 'image':
         case 'toc':
         case 'hr':

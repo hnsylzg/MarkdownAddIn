@@ -94,6 +94,7 @@ export type MdNode =
     }
   | { kind: 'list'; ordered: boolean; items: ListItem[] }
   | { kind: 'mermaid'; source: string; image: MermaidImage | null }
+  | { kind: 'markmap'; source: string; image: EmbeddedImage | null }
   | {
       kind: 'image'
       /** 原始 Markdown 图片语法。 */

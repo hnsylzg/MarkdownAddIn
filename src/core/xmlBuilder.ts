@@ -643,6 +643,29 @@ function nodeXml(
         '</one:OE>'
       )
     }
+    case 'markmap': {
+      const own = objectAttrs(ids, node.source)
+      let image = node.image
+      if (quoteDepth > 0 && image) {
+        const availableWidth = Number.parseFloat(quoteTableWidth(theme, quoteDepth))
+        if (Number.isFinite(availableWidth) && image.width > availableWidth) {
+          const scale = availableWidth / image.width
+          image = {
+            ...image,
+            width: Math.max(1, Math.round(image.width * scale * 10) / 10),
+            height: Math.max(1, Math.round(image.height * scale * 10) / 10),
+          }
+        }
+      }
+      return (
+        `<one:OE${own} alignment="center" spaceBefore="8.8" spaceAfter="8.8" quickStyleIndex="${QS.math}">` +
+        meta('omk-source', node.source) +
+        meta('omk-type', 'markmap') +
+        imageXml(image, ids, node.source) +
+        oeChildrenXml(extraChildren) +
+        '</one:OE>'
+      )
+    }
     case 'image': {
       const own = objectAttrs(ids, node.source)
       const imageAttrs = objectAttrs(ids, undefined, { role: 'Image', source: node.source })

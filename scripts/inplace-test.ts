@@ -41,10 +41,19 @@ function plainPageXml(lines: string[]): string {
 
 /** 模拟 OneNote 读回：给没有 objectID 的对象补 ID，并把纯文本 T 改写成 span HTML。 */
 function simulateReadback(xml: string): string {
-  let counter = 100 + (xml.match(/\bobjectID="/g)?.length ?? 0)
+  const existingIds = new Set(Array.from(xml.matchAll(/\bobjectID="([^"]*)"/g), (match) => match[1]))
+  let counter = 100 + existingIds.size
+  const nextId = () => {
+    let id = ''
+    do {
+      id = `{11111111-1111-4111-8111-111111111111}{${counter++}}{B0}`
+    } while (existingIds.has(id))
+    existingIds.add(id)
+    return id
+  }
   const withIds = xml.replace(/<one:(OE|Outline|Table|Row|Cell|Image)\b([^>]*?)(\/?)>/g, (match, tag: string, attrs: string, slash: string) => {
     if (/\bobjectID=/.test(attrs)) return match
-    return `<one:${tag}${attrs} objectID="{11111111-1111-4111-8111-111111111111}{${counter++}}{B0}"${slash}>`
+    return `<one:${tag}${attrs} objectID="${nextId()}"${slash}>`
   })
   return withIds.replace(/<!\[CDATA\[([^\]]*)\]\]>/g, (_match, text: string) => {
     if (!text || text.includes('<span')) return _match
@@ -524,5 +533,188 @@ assert.equal(
   '还原后的 XML 代码块再次整页转换不一致',
 )
 console.log('源码还原时 HTML/XML 特殊字符转义通过')
+
+// 13) OneNote 对空文本 OE 可能不写选区标记：选中含空行的 markmap 源码块时仍应完整转换
+const markmapSourceLines = [
+  '```markmap',
+  '# Linux',
+  '',
+  '  ',
+  '## init',
+  '- Systemd',
+  '',
+  '- OpenRC',
+  '```',
+]
+const markmapSource = markmapSourceLines.join('\n')
+const markmapSourcePage = plainPageXml(markmapSourceLines)
+const markmapSourceDoc = parse(markmapSourcePage)
+const markmapOutline = Array.from(markmapSourceDoc.documentElement.getElementsByTagNameNS(ONE, 'Outline')).find((el) => !isInsideTitle(el))!
+const markmapSourceOes = Array.from(markmapOutline.getElementsByTagNameNS(ONE, 'OEChildren')[0]!.children).filter(
+  (child) => child.localName === 'OE',
+)
+assert.equal(markmapSourceOes.length, markmapSourceLines.length, '测试前提失败：源码行 OE 数量不一致')
+// 模拟 OneNote：只标记非空文本行，空行 OE 保持 selected="none"
+const markmapSelectedIds = markmapSourceOes
+  .filter((_, index) => markmapSourceLines[index]!.trim() !== '')
+  .map((oe) => oe.getAttribute('objectID') ?? '')
+const markmapSourceSelection = markupSelectionFromPage(markmapSourcePage, markmapSelectedIds)
+const markmapRenderedSelection = await runInPlaceConversion(
+  { action: 'renderSelection', pageXml: markmapSourcePage, selectionXml: markmapSourceSelection },
+  parse,
+)
+assert.equal(
+  parseOneNotePage(markmapRenderedSelection.xml, parse).markdown,
+  markmapSource,
+  '选区转换应保留 markmap 源码块中的空行',
+)
+const markmapRenderedReadback = simulateReadback(markmapRenderedSelection.xml)
+const markmapRenderedRoot = Array.from(parse(markmapRenderedReadback).documentElement.getElementsByTagNameNS(ONE, 'OE')).find(
+  (oe) =>
+    !isInsideTitle(oe) &&
+    Array.from(oe.children).some((child) => child.localName === 'Meta' && child.getAttribute('name') === 'omk-type'),
+)
+assert.ok(markmapRenderedRoot, '测试前提失败：选区转换后没有找到 markmap 渲染块')
+const markmapRestoredAgain = await runInPlaceConversion(
+  {
+    action: 'restoreSelection',
+    pageXml: markmapRenderedReadback,
+    selectionXml: markupSelectionFromPage(markmapRenderedReadback, [markmapRenderedRoot.getAttribute('objectID') ?? '']),
+  },
+  parse,
+)
+assert.deepEqual(
+  bodyTextLines(markmapRestoredAgain.xml),
+  markmapSourceLines,
+  '含空行的 markmap 选区渲染后应可完整还原源码',
+)
+console.log('含空行源码选区转换通过')
+
+// 13.1) 同类问题：mermaid architecture-beta 代码块中间有空行，选区标记可能跳过空行 OE
+const mermaidBlankLines = [
+  '```mermaid',
+  'architecture-beta',
+  '    group api(cloud)[API]',
+  '',
+  '    service db(database)[数据库] in api',
+  '',
+  '    db:L -- R:server',
+  '```',
+]
+const mermaidBlankSource = mermaidBlankLines.join('\n')
+const mermaidBlankPage = plainPageXml(mermaidBlankLines)
+const mermaidBlankOes = Array.from(parse(mermaidBlankPage).documentElement.getElementsByTagNameNS(ONE, 'Outline'))
+  .find((el) => !isInsideTitle(el))!
+  .getElementsByTagNameNS(ONE, 'OEChildren')[0]!
+const mermaidBlankOeList = Array.from(mermaidBlankOes.children).filter((child) => child.localName === 'OE')
+assert.equal(mermaidBlankOeList.length, mermaidBlankLines.length, '测试前提失败：mermaid 源码行 OE 数量不一致')
+const mermaidBlankIds = mermaidBlankOeList
+  .filter((_, index) => mermaidBlankLines[index]!.trim() !== '')
+  .map((child) => child.getAttribute('objectID') ?? '')
+const mermaidBlankSelection = markupSelectionFromPage(mermaidBlankPage, mermaidBlankIds)
+const mermaidBlankConverted = await runInPlaceConversion(
+  { action: 'renderSelection', pageXml: mermaidBlankPage, selectionXml: mermaidBlankSelection },
+  parse,
+)
+assert.equal(
+  parseOneNotePage(mermaidBlankConverted.xml, parse).markdown,
+  mermaidBlankSource,
+  '含空行的 mermaid 源码选区转换不应丢失空行',
+)
+console.log('含空行 mermaid 源码选区转换通过')
+
+// 13.2) 单独还原一个已渲染代码块时，与前后已渲染块之间应保留 Markdown 空行
+const codeContextSource = ['**代码块：**', '', '```python', 'print(1)', '```', '', '**提示框：**'].join('\n')
+const codeContextNodes = await markdownToNodes(codeContextSource)
+const codeContextRendered = buildPageXml(codeContextNodes, { pageId, name: pageName })
+const codeContextReadback = simulateReadback(codeContextRendered)
+const codeContextOe = Array.from(parse(codeContextReadback).documentElement.getElementsByTagNameNS(ONE, 'OE')).find(
+  (oe) =>
+    !isInsideTitle(oe) &&
+    Array.from(oe.children).some(
+      (child) => child.localName === 'Meta' && child.getAttribute('name') === 'omk-type' && child.getAttribute('content') === 'code-python',
+    ),
+)
+assert.ok(codeContextOe, '测试前提失败：没有找到已渲染代码块')
+const codeContextSelection = markupSelectionFromPage(codeContextReadback, [codeContextOe.getAttribute('objectID') ?? ''])
+const codeContextRestored = await runInPlaceConversion(
+  { action: 'restoreSelection', pageXml: codeContextReadback, selectionXml: codeContextSelection },
+  parse,
+)
+assert.deepEqual(
+  bodyTextLines(codeContextRestored.xml),
+  ['代码块：', '', '```python', 'print(1)', '```', '', '提示框：'],
+  '还原代码块选区后，源码块前后与相邻渲染块之间应保留空行',
+)
+// 再把还原出的源码代码块选区内转换回渲染块：作为边界的空行 OE 应被对称回收
+const codeContextRestoredReadback = simulateReadback(codeContextRestored.xml)
+const codeContextRestoredDoc = parse(codeContextRestoredReadback)
+const codeContextOutline = Array.from(codeContextRestoredDoc.documentElement.getElementsByTagNameNS(ONE, 'Outline')).find(
+  (el) => !isInsideTitle(el),
+)!
+const codeContextBodyOes = Array.from(codeContextOutline.getElementsByTagNameNS(ONE, 'OEChildren')[0]!.children).filter(
+  (child) => child.localName === 'OE',
+)
+const sourceFenceIds = codeContextBodyOes
+  .filter((oe) => {
+    const text = (oe.textContent ?? '').replace(/<[^>]*>/g, '').trim()
+    return text === '```python' || text === 'print(1)' || text === '```'
+  })
+  .map((oe) => oe.getAttribute('objectID') ?? '')
+assert.equal(sourceFenceIds.length, 3, '测试前提失败：没有找到还原后的代码块源码行')
+const codeContextRenderBack = await runInPlaceConversion(
+  {
+    action: 'renderSelection',
+    pageXml: codeContextRestoredReadback,
+    selectionXml: markupSelectionFromPage(codeContextRestoredReadback, sourceFenceIds),
+  },
+  parse,
+)
+const renderBackOutline = Array.from(parse(codeContextRenderBack.xml).documentElement.getElementsByTagNameNS(ONE, 'Outline')).find(
+  (el) => !isInsideTitle(el),
+)!
+const renderBackBodyOes = Array.from(renderBackOutline.getElementsByTagNameNS(ONE, 'OEChildren')[0]!.children).filter(
+  (child) => child.localName === 'OE',
+)
+assert.equal(renderBackBodyOes.length, 3, '重新渲染选区后，选区两侧的边界空行 OE 应被回收')
+assert.ok(!codeContextRenderBack.xml.includes('<one:T><![CDATA[]]></one:T>'), '不应残留空白源码 OE')
+assert.equal(
+  parseOneNotePage(codeContextRenderBack.xml, parse).markdown,
+  codeContextSource,
+  '还原选区后再渲染选区应回到相同 Markdown',
+)
+console.log('选区还原保留块间空行并在重新渲染时回收通过')
+
+// 13.3) 还原选区时同时选中了已还原的源码行和未还原的渲染块：不能丢掉已还原内容
+const mixedTipOe = codeContextBodyOes.find(
+  (oe) =>
+    Array.from(oe.children).some(
+      (child) => child.localName === 'Meta' && child.getAttribute('name') === 'omk-source' && child.getAttribute('content') === '**提示框：**',
+    ),
+)
+assert.ok(mixedTipOe, '测试前提失败：没有找到已渲染的提示框段落')
+const mixedSelectionIds = [...sourceFenceIds, mixedTipOe.getAttribute('objectID') ?? '']
+const mixedSelection = markupSelectionFromPage(codeContextRestoredReadback, mixedSelectionIds)
+const mixedConverted = await runInPlaceConversion(
+  { action: 'renderSelection', pageXml: codeContextRestoredReadback, selectionXml: mixedSelection },
+  parse,
+)
+const mixedConvertedExported = await runInPlaceConversion({ action: 'exportMarkdown', pageXml: mixedConverted.xml }, parse)
+assert.equal(
+  mixedConvertedExported.markdown,
+  codeContextSource,
+  '转换选区包含已还原源码行时，不能把已还原的源码删掉',
+)
+const mixedRestored = await runInPlaceConversion(
+  { action: 'restoreSelection', pageXml: codeContextRestoredReadback, selectionXml: mixedSelection },
+  parse,
+)
+const mixedExported = await runInPlaceConversion({ action: 'exportMarkdown', pageXml: mixedRestored.xml }, parse)
+assert.equal(
+  mixedExported.markdown,
+  codeContextSource,
+  '还原选区包含已还原源码行时，不能把已还原的源码删掉',
+)
+console.log('混合选区转换与还原保留已还原源码通过')
 
 console.log('全部原地转换用例通过')

@@ -3,6 +3,9 @@
  * 浏览器里把 mermaid 的 SVG 用 canvas 放大导出高分辨率 PNG（无外部依赖）；
  * 没有 DOM 的环境（如 Node 测试）退化为 SVG 的 base64，源码始终保留在 omk-source 中。
  */
+import { escapeHtml } from './markdown'
+import { renderMarkmap } from './markmap'
+import { codeFallbackStyle, DEFAULT_THEME } from './theme'
 import type { MdNode, MermaidImage } from './types'
 
 let initialized = false
@@ -108,12 +111,30 @@ export async function renderMermaid(source: string): Promise<MermaidImage | null
   }
 }
 
-/** 递归填充节点树中尚未渲染的 Mermaid 图片。 */
+/** Markmap 渲染失败时退回普通代码块，保留可读源码。 */
+function markmapFallbackNode(source: string): MdNode {
+  const fallbackStyle = codeFallbackStyle(DEFAULT_THEME)
+  return {
+    kind: 'code',
+    lang: 'markmap',
+    lines: source.split('\n').map((line) => ({
+      source: line,
+      html: fallbackStyle ? `<span style="${fallbackStyle}">${escapeHtml(line)}</span>` : escapeHtml(line),
+    })),
+  }
+}
+
+/** 递归填充节点树中尚未渲染的 Mermaid / Markmap 图片。 */
 export async function renderMermaidNodes(nodes: MdNode[]): Promise<MdNode[]> {
   return Promise.all(
     nodes.map(async (node) => {
       if (node.kind === 'mermaid') {
         return node.image ? node : { ...node, image: await renderMermaid(node.source) }
+      }
+      if (node.kind === 'markmap') {
+        if (node.image) return node
+        const image = await renderMarkmap(node.source)
+        return image ? { ...node, image } : markmapFallbackNode(node.source)
       }
       if (node.kind === 'blockquote') {
         if (node.blocks) {

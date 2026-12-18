@@ -5,7 +5,8 @@
 import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
 import { markdownToNodes, nodesToPreviewHtml } from '../src/core/markdown'
-import { mermaidDisplaySize, mermaidSvgSize } from '../src/core/mermaid'
+import { mermaidDisplaySize, mermaidSvgSize, renderMermaidNodes } from '../src/core/mermaid'
+import { markmapDisplaySize, renderMarkmap } from '../src/core/markmap'
 import { BASE_THEME, buildPageXml, QS, TOC_LINK_PLACEHOLDER_PREFIX } from '../src/core/xmlBuilder'
 
 const TOC_PLACEHOLDER = TOC_LINK_PLACEHOLDER_PREFIX
@@ -610,6 +611,66 @@ assert.deepEqual(mermaidDisplaySize(480, 240), { width: 360, height: 180 })
 assert.deepEqual(mermaidDisplaySize(296.5, 222.5), { width: 222.4, height: 166.9 })
 assert.deepEqual(mermaidDisplaySize(1600, 800), { width: 520, height: 260 }, '超宽图表应等比缩到版心宽度')
 console.log('Mermaid 图表节点: 通过')
+
+// 12.1 Markmap：源码保留在代码块中，渲染后的 PNG Base64 写入 one:Image，可还原为 ```markmap
+const markmapSource = ['# 中心主题', '## 分支一', '- 要点 A', '- 要点 B', '## 分支二'].join('\n')
+const markmapFence = '```markmap\n' + markmapSource + '\n```'
+const markmapParsedNodes = await markdownToNodes(markmapFence)
+assert.equal(markmapParsedNodes[0]?.kind, 'markmap', 'markmap 代码块应解析为 markmap 节点')
+if (markmapParsedNodes[0]?.kind === 'markmap') {
+  assert.equal(markmapParsedNodes[0].source, markmapSource, 'markmap 源码应完整保留')
+  assert.equal(markmapParsedNodes[0].image, null, '未渲染前 markmap 图片应为空')
+}
+assert.ok(
+  nodesToPreviewHtml(markmapParsedNodes).includes('class="markmap-pending" data-lang="markmap"'),
+  '未渲染的 markmap 预览应保留源码占位',
+)
+const markmapNodes: MdNode[] = [
+  {
+    kind: 'markmap',
+    source: markmapSource,
+    image: { format: 'png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB', width: 640, height: 360 },
+  },
+]
+const markmapXml = buildPageXml(markmapNodes, { pageId, name: 'test' })
+assert.ok(markmapXml.includes('name="omk-type" content="markmap"'), '缺少 omk-type=markmap')
+assert.ok(markmapXml.includes('<one:Image'), 'markmap 缺少 one:Image 节点')
+assert.ok(markmapXml.includes('<one:Data>iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB</one:Data>'), 'markmap 图片 base64 未写入')
+assert.ok(markmapXml.includes('content="# 中心主题&#xA;'), 'markmap omk-source 未用字符引用保存多行源码')
+const parsedMarkmap = parseOneNotePage(markmapXml, parse)
+assert.deepEqual(parsedMarkmap.nodes[0], markmapNodes[0], 'Markmap 节点读回不一致')
+assert.ok(parsedMarkmap.markdown.startsWith('```markmap\n'), '未还原为可二次编辑的 markmap 代码块')
+assert.ok(
+  nodesToPreviewHtml(markmapNodes).includes('class="markmap"'),
+  '已渲染的 markmap 预览应输出图片',
+)
+await checkRoundTrip('Markmap 思维导图', markmapFence)
+assert.deepEqual(markmapDisplaySize(480, 240), { width: 360, height: 180 })
+assert.deepEqual(markmapDisplaySize(1600, 800), { width: 520, height: 260 }, '超宽思维导图应等比缩到版心宽度')
+// 无 DOM 环境无法运行 markmap-view：渲染应返回 null，并退回可见的代码块而不是空白占位
+assert.equal(await renderMarkmap(markmapSource), null, '无 DOM 环境 markmap 渲染应返回 null')
+const markmapFallbackNodes = await renderMermaidNodes(markmapParsedNodes)
+assert.equal(markmapFallbackNodes[0]?.kind, 'code', 'markmap 渲染失败应退回普通代码块')
+if (markmapFallbackNodes[0]?.kind === 'code') {
+  assert.equal(markmapFallbackNodes[0].lang, 'markmap', 'markmap 回退代码块语言应保持 markmap')
+  assert.deepEqual(
+    markmapFallbackNodes[0].lines.map((line) => line.source),
+    markmapSource.split('\n'),
+    'markmap 回退代码块应保留完整源码',
+  )
+}
+// 引用块内的 markmap 图片需要按引用可用宽度缩小，不能撑宽引用表格
+const markmapQuoteNodes: MdNode[] = [
+  {
+    kind: 'blockquote',
+    paragraphs: [],
+    children: markmapNodes,
+    blocks: [{ kind: 'node', node: markmapNodes[0]! }],
+  },
+]
+const markmapQuoteXml = buildPageXml(markmapQuoteNodes, { pageId, name: 'test' })
+assert.match(markmapQuoteXml, /<one:Size width="514" height="289\.1"/, '引用内 markmap 应按引用宽度缩放')
+console.log('Markmap 图表节点: 通过')
 
 // 13. 底层最小主题：不依赖当前外置外观，所有组件仍能生成合法 XML 并往返还原
 const baseMd = [

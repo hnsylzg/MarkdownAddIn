@@ -157,7 +157,7 @@ function readObject(oe: Element, warnings: string[]): { node: MdNode | null; pen
   if (type === 'latex') {
     return { pendingChildren, node: { kind: 'math', display: true, source: source ?? '', tex: '', html: textHtml(oe) } }
   }
-  if (type === 'mermaid') {
+  if (type === 'mermaid' || type === 'markmap') {
     const image = childByLocalName(oe, 'Image')
     const data = image ? childByLocalName(image, 'Data')?.textContent?.trim() ?? '' : ''
     const size = image && childByLocalName(image, 'Size')
@@ -165,7 +165,7 @@ function readObject(oe: Element, warnings: string[]): { node: MdNode | null; pen
     return {
       pendingChildren,
       node: {
-        kind: 'mermaid',
+        kind: type,
         source: source ?? '',
         image: data ? { format: image?.getAttribute('format') === 'svg' ? 'svg' : 'png', data, width: number('width'), height: number('height') } : null,
       },
@@ -313,6 +313,9 @@ export function nodesToMarkdown(nodes: MdNode[]): string {
         break
       case 'mermaid':
         blocks.push(['```mermaid', node.source, '```'].join('\n'))
+        break
+      case 'markmap':
+        blocks.push(['```markmap', node.source, '```'].join('\n'))
         break
       case 'image':
         blocks.push(node.source)

@@ -444,6 +444,15 @@ function escapeXmlAttribute(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
+/** 空的源码行 OE：没有 omk 元数据、没有子块，且文本为空或仅空白。 */
+function isBlankSourceOe(oe: Element): boolean {
+  if (metaValue(oe, 'omk-source') !== null || metaValue(oe, 'omk-type') !== null) return false
+  for (const child of Array.from(oe.children)) {
+    if (child.localName !== 'T' && child.localName !== 'Meta') return false
+  }
+  return oeDirectText(oe).trim() === ''
+}
+
 /**
  * OneNote 的 piSelection 会返回整页 XML，并用 selected="none|partial|all" 标记选区：
  * 只有标记为 all/partial 且确实含选中文字或对象的节点属于选区；空 T 的 all 是光标停靠。
@@ -454,7 +463,8 @@ function normalizeSelectionXml(selectionXml: string, parse: ParseXml): string {
   if (!hasSelectionMarkup(doc)) return selectionXml
 
   const bodyOes = Array.from(doc.getElementsByTagNameNS(ONE_NS, 'OE')).filter((oe) => !isInsideTitle(oe))
-  const selected: Element[] = []
+  const selectedStates = new Map<Element, OeSelectionState>()
+  const selectedOrder: Element[] = []
   for (const oe of bodyOes) {
     let hasSelectedAncestor = false
     let parent = oe.parentElement
@@ -468,8 +478,29 @@ function normalizeSelectionXml(selectionXml: string, parse: ParseXml): string {
     if (hasSelectedAncestor) continue
     const state = oeSelectionState(oe)
     if (state === 'none') continue
-    selected.push(buildSelectionClone(doc, oe, state))
+    selectedStates.set(oe, state)
+    selectedOrder.push(oe)
   }
+
+  // OneNote 选中含空行的多行源码时，空文本 OE 可能没有选区标记；
+  // 同一父级下相邻选中 OE 之间的空白源码行应补回选区，否则会被误判为不连续或丢失空行。
+  for (const [parent, oes] of groupByParent(selectedOrder)) {
+    const siblings = childrenByLocalName(parent, 'OE')
+    const indexes = oes
+      .map((oe) => siblings.indexOf(oe))
+      .filter((index) => index >= 0)
+      .sort((a, b) => a - b)
+    for (let i = 1; i < indexes.length; i++) {
+      for (let j = indexes[i - 1]! + 1; j < indexes[i]!; j++) {
+        const gap = siblings[j]
+        if (gap && isBlankSourceOe(gap)) selectedStates.set(gap, 'none')
+      }
+    }
+  }
+
+  const selected = bodyOes
+    .filter((oe) => selectedStates.has(oe))
+    .map((oe) => buildSelectionClone(doc, oe, selectedStates.get(oe) ?? 'none'))
   if (selected.length === 0) throw new Error('当前没有选中内容，请先在 OneNote 中选中要转换的内容')
 
   const pageId = escapeXmlAttribute(doc.documentElement.getAttribute('ID') ?? '')
@@ -483,6 +514,18 @@ function normalizeSelectionXml(selectionXml: string, parse: ParseXml): string {
   return serializeWithDeclaration(shell)
 }
 
+function groupByParent(elements: Element[]): Map<Element, Element[]> {
+  const groups = new Map<Element, Element[]>()
+  for (const element of elements) {
+    const parent = element.parentElement
+    if (!parent) continue
+    const list = groups.get(parent) ?? []
+    list.push(element)
+    groups.set(parent, list)
+  }
+  return groups
+}
+
 function selectionHasSourceMetadata(selectionXml: string, parse: ParseXml): boolean {
   const doc = parse(selectionXml)
   if (hasParserError(doc)) throw new Error('当前选区 XML 无法解析')
@@ -490,16 +533,13 @@ function selectionHasSourceMetadata(selectionXml: string, parse: ParseXml): bool
 }
 
 function selectionSourceText(selectionXml: string, parse: ParseXml): string {
-  if (selectionHasSourceMetadata(selectionXml, parse)) {
-    try {
-      const parsed = parseOneNotePage(selectionXml, parse)
-      if (parsed.nodes.length > 0) return parsed.markdown
-    } catch {
-      // 选区 XML 可能没有完整页面结构，退回纯文本提取
-    }
+  try {
+    // 选区可能同时包含已渲染块和已还原源码行，按混合页面规则提取，避免丢掉纯源码行
+    return extractPageSource(selectionXml, parse)
+  } catch {
+    const doc = parsePageDoc(selectionXml, parse, '当前选区 XML ')
+    return plainSourceFromDoc(doc)
   }
-  const doc = parsePageDoc(selectionXml, parse, '当前选区 XML ')
-  return plainSourceFromDoc(doc)
 }
 
 interface SelectionMatch {
@@ -582,6 +622,70 @@ function findSelectionRoots(pageDoc: Document, selectionDoc: Document): Selectio
   return { roots, parent, selectionTextById }
 }
 
+interface SelectionInsertionBounds {
+  siblings: Element[]
+  previousIndex: number
+  nextIndex: number
+}
+
+/** 替换选区后，新内容相对同级 OE 列表的插入边界（同时适用于顶层与宿主 OEChildren 内选区）。 */
+function selectionInsertionBounds(match: SelectionMatch): SelectionInsertionBounds | null {
+  const parent = match.parent
+  const host = parent.parentElement
+  if (host && host.localName === 'OE') {
+    const insertParent = host.parentElement
+    if (!insertParent) return null
+    const siblings = childrenByLocalName(insertParent, 'OE')
+    const index = siblings.indexOf(host)
+    if (index < 0) return null
+    return { siblings, previousIndex: index, nextIndex: index + 1 }
+  }
+  const siblings = childrenByLocalName(parent, 'OE')
+  const firstIndex = match.roots[0] ? siblings.indexOf(match.roots[0]) : -1
+  const lastRoot = match.roots[match.roots.length - 1]
+  const lastIndex = lastRoot ? siblings.indexOf(lastRoot) : -1
+  if (firstIndex < 0 || lastIndex < 0) return null
+  return { siblings, previousIndex: firstIndex - 1, nextIndex: lastIndex + 1 }
+}
+
+/** 选区替换写回后，紧邻替换内容的左右同级 OE（用于判断是否需要保留 Markdown 块间空行）。 */
+function selectionNeighborOes(match: SelectionMatch): { previous: Element | null; next: Element | null } {
+  const bounds = selectionInsertionBounds(match)
+  if (!bounds) return { previous: null, next: null }
+  return {
+    previous: bounds.siblings[bounds.previousIndex] ?? null,
+    next: bounds.siblings[bounds.nextIndex] ?? null,
+  }
+}
+
+/**
+ * 与 restoreSelection 补边界空行对称：把新渲染内容与相邻已渲染块之间那个临时空行 OE 回收。
+ * 只回收紧邻选区的单个空白源码行，且它另一侧必须是已渲染块，避免误删源码区里用户原有的空行。
+ */
+function stripBoundaryBlankOes(match: SelectionMatch): void {
+  const bounds = selectionInsertionBounds(match)
+  if (!bounds) return
+  const { siblings, previousIndex, nextIndex } = bounds
+  const previousBlank = siblings[previousIndex]
+  if (
+    previousBlank &&
+    isBlankSourceOe(previousBlank) &&
+    siblings[previousIndex - 1] &&
+    isRenderedElement(siblings[previousIndex - 1]!)
+  ) {
+    previousBlank.parentElement?.removeChild(previousBlank)
+  }
+  const nextBlank = siblings[nextIndex]
+  if (
+    nextBlank &&
+    isBlankSourceOe(nextBlank) &&
+    siblings[nextIndex + 1] &&
+    isRenderedElement(siblings[nextIndex + 1]!)
+  ) {
+    nextBlank.parentElement?.removeChild(nextBlank)
+  }
+}
+
 function insertBefore(parent: Element, anchor: Element | null, nodes: Element[]): void {
   for (const node of nodes) parent.insertBefore(node, anchor)
 }
@@ -657,8 +761,10 @@ async function renderSelection(
     parts.push(...replacementNodes)
     const last = partials[partials.length - 1]
     if (last?.partial && last.after) parts.push(...createSourceNodes(pageDoc, trimTrailingNewline(last.after), sourceStyleIndex))
+    stripBoundaryBlankOes(match)
     replaceRootsWithNodes(match, parts)
   } else {
+    stripBoundaryBlankOes(match)
     replaceRootsWithNodes(match, replacementNodes)
   }
 
@@ -677,9 +783,8 @@ function restoreSelection(
   }
   let markdown: string
   try {
-    const parsed = parseOneNotePage(selectionXml, parse)
-    if (parsed.nodes.length === 0) throw new Error('选区中没有可还原的节点')
-    markdown = parsed.markdown
+    markdown = extractPageSource(selectionXml, parse)
+    if (!markdown.trim()) throw new Error('选区中没有可还原的节点')
   } catch {
     throw new Error('选区中的内容无法还原为 Markdown 源码，请完整选中已转换的内容块')
   }
@@ -698,7 +803,20 @@ function restoreSelection(
       throw new Error('还原选区请完整选中一个或多个已转换的内容块')
     }
   }
-  const replacement = createSourceNodes(pageDoc, markdown, resolveQuickStyleIndex(ensureQuickStyleDefs(pageDoc), QS.p))
+  const sourceStyleIndex = resolveQuickStyleIndex(ensureQuickStyleDefs(pageDoc), QS.p)
+  const sourceNodes = createSourceNodes(pageDoc, markdown, sourceStyleIndex)
+  // 已渲染的 OneNote 块之间没有空行 OE，选区还原后需要按 Markdown 块边界补回空行，
+  // 否则源码会直接贴在相邻的已渲染段落/标题等块下面。
+  const lines = sourceLines(markdown)
+  const { previous, next } = selectionNeighborOes(match)
+  const replacement: Element[] = []
+  if (previous && isRenderedElement(previous) && lines[0]?.trim()) {
+    replacement.push(createSourceOe(pageDoc, '', sourceStyleIndex))
+  }
+  replacement.push(...sourceNodes)
+  if (next && isRenderedElement(next) && lines[lines.length - 1]?.trim()) {
+    replacement.push(createSourceOe(pageDoc, '', sourceStyleIndex))
+  }
   replaceRootsWithNodes(match, replacement)
   updatePageAttributesCheck(pageDoc)
   return { xml: serializeWithDeclaration(pageDoc), changed: true, message: '选区已还原为 Markdown 源码' }

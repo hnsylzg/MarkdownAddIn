@@ -657,8 +657,9 @@ async function readBlock(
     case 'code_block': {
       const lang = token.info.trim().split(/\s+/)[0] ?? ''
       const code = token.content.replace(/\n$/, '')
-      // mermaid 代码块保留原始源码，图像由前端异步渲染后填入 image 字段
+      // mermaid / markmap 代码块保留原始源码，图像由前端异步渲染后填入 image 字段
       if (lang === 'mermaid') return { node: { kind: 'mermaid', source: code, image: null }, next: i + 1 }
+      if (lang.toLowerCase() === 'markmap') return { node: { kind: 'markmap', source: code, image: null }, next: i + 1 }
       const htmlLines = await highlightLines(code, lang, theme)
       return {
         node: { kind: 'code', lang, lines: code.split('\n').map((source, index) => ({ source, html: htmlLines[index] ?? '' })) },
@@ -983,6 +984,10 @@ export function nodesToPreviewHtml(nodes: MdNode[]): string {
           return node.image
             ? `<img class="mermaid" src="data:image/${node.image.format};base64,${node.image.data}" width="${node.image.width}" height="${node.image.height}" alt="mermaid"/>`
             : `<pre class="mermaid-pending" data-lang="mermaid">${escapeHtml(node.source)}</pre>`
+        case 'markmap':
+          return node.image
+            ? `<img class="markmap" src="data:image/${node.image.format};base64,${node.image.data}" width="${node.image.width}" height="${node.image.height}" alt="markmap"/>`
+            : `<pre class="markmap-pending" data-lang="markmap">${escapeHtml(node.source)}</pre>`
         case 'image':
           return `<img class="markdown-image" src="${escapeHtml(node.src)}" alt="${escapeHtml(node.alt)}"${node.title ? ` title="${escapeHtml(node.title)}"` : ''}/>`
       }
