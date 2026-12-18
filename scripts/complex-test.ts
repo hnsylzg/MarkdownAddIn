@@ -11,7 +11,7 @@ import { BASE_THEME, buildPageXml, QS, TOC_LINK_PLACEHOLDER_PREFIX } from '../sr
 
 const TOC_PLACEHOLDER = TOC_LINK_PLACEHOLDER_PREFIX
 import { parseOneNotePage } from '../src/core/xmlParser'
-import type { MdNode } from '../src/core/types'
+import type { EmbeddedImage, MdNode } from '../src/core/types'
 
 const dom = new JSDOM('')
 const parse = (xml: string): Document => new dom.window.DOMParser().parseFromString(xml, 'application/xml') as unknown as Document
@@ -133,6 +133,13 @@ assert.ok(nestedResult.xml.includes('<one:TagDef index="0" type="99" symbol="3"'
   ].join('\n')
   const separatedParsed = parseOneNotePage(buildPageXml(await markdownToNodes(separatedLists), { pageId, name: 'test' }), parse)
   assert.equal(separatedParsed.markdown, separatedLists, '空行分隔的列表还原时丢失了空行')
+  // 同一个松散列表内，空行分隔的列表项之间也要保留空行
+  const looseListMd = '- 第一项\n\n- 第二项'
+  assert.equal(
+    parseOneNotePage(buildPageXml(await markdownToNodes(looseListMd), { pageId, name: 'test' }), parse).markdown,
+    looseListMd,
+    '松散列表项之间的空行还原时丢失',
+  )
 
   // 引用块内段落与标题/嵌套引用交错时顺序不能改变，标题源码不能重复带 `> ` 前缀
   const quoteOrderMd = ['> ###### 标题六', '>', '> 段落内容', '>', '> > 嵌套引用', '>', '> ##### 标题五'].join('\n')
@@ -177,6 +184,135 @@ if (codeNode.kind === 'code') {
   assert.ok(!codeCase.xml.includes('<one:T></one:T>'), '不能有空的 one:T 干扰结构')
 }
 assert.ok(nodesToPreviewHtml(codeCase.nodes).includes('&lt;/one:T&gt;'))
+
+// 2.0.1) 列表项内的代码块不能按整页宽度生成：列表项及其子块都有 OEChildren 缩进，
+// 表格宽度必须扣除缩进，否则会超出正文列并撑宽页面
+{
+  const oneNs = 'http://schemas.microsoft.com/office/onenote/2013/onenote'
+  const codeTableWidth = (xml: string): string | null => {
+    const doc = parse(xml)
+    const table = Array.from(doc.getElementsByTagNameNS(oneNs, 'Table')).find((candidate) => {
+      const cell = candidate.getElementsByTagNameNS(oneNs, 'Cell')[0]
+      return cell?.getAttribute('shadingColor') === '#0D1117'
+    })
+    return table?.getElementsByTagNameNS(oneNs, 'Column')[0]?.getAttribute('width') ?? null
+  }
+  const topLevelCodeXml = buildPageXml(await markdownToNodes('```js\nconst answer = 42\n```'), { pageId, name: 'test' })
+  assert.equal(codeTableWidth(topLevelCodeXml), '534.0', '顶层代码块应保持整页宽度')
+  const listCodeMd = ['- 带普通代码块：', '', '  ```js', '  const answer = 42', '  ```'].join('\n')
+  const listCodeXml = buildPageXml(await markdownToNodes(listCodeMd), { pageId, name: 'test' })
+  assert.equal(
+    codeTableWidth(listCodeXml),
+    '490.0',
+    '列表项内代码块应扣除两级 OEChildren 缩进（22 × 2），不能撑宽页面',
+  )
+  const nestedListCodeMd = ['- 外层', '  - 内层', '', '    ```js', '    const answer = 42', '    ```'].join('\n')
+  const nestedListCodeXml = buildPageXml(await markdownToNodes(nestedListCodeMd), { pageId, name: 'test' })
+  assert.equal(
+    codeTableWidth(nestedListCodeXml),
+    '468.0',
+    '嵌套列表项内代码块应按列表层级继续扣除缩进',
+  )
+  const quoteListCodeMd = ['> - 引用内列表', '>', '>   ```js', '>   const answer = 42', '>   ```'].join('\n')
+  const quoteListCodeXml = buildPageXml(await markdownToNodes(quoteListCodeMd), { pageId, name: 'test' })
+  assert.equal(
+    codeTableWidth(quoteListCodeXml),
+    '470.0',
+    '引用内列表的代码块应同时扣除引用内边距和列表缩进',
+  )
+}
+
+// 2.0.2) 列表项内其它带固定尺寸的块也要扣除 OEChildren 缩进（顶层可用宽度 534pt，两级缩进共扣 44pt）
+{
+  const oneNs = 'http://schemas.microsoft.com/office/onenote/2013/onenote'
+  const testImage: EmbeddedImage = {
+    format: 'png',
+    data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+    width: 640,
+    height: 360,
+  }
+  const buildListBlockXml = async (markdown: string): Promise<string> =>
+    buildPageXml(await markdownToNodes(markdown), { pageId, name: 'test' })
+  const setListItemBlockImage = (nodes: MdNode[], image: EmbeddedImage): void => {
+    const list = nodes[0]
+    assert.equal(list?.kind, 'list', '测试前提：节点应为列表')
+    if (list?.kind !== 'list') return
+    const block = list.items[0]?.blocks?.[0]
+    assert.ok(block?.kind === 'node', '测试前提：列表项首个附加块应为节点')
+    if (block?.kind !== 'node') return
+    const child = block.node
+    assert.ok(
+      child.kind === 'image' || child.kind === 'mermaid' || child.kind === 'markmap',
+      `测试前提：附加块应为图片/图表，实际为 ${child.kind}`,
+    )
+    if (child.kind === 'image' || child.kind === 'mermaid' || child.kind === 'markmap') child.image = image
+  }
+  const blockSize = (xml: string, type: string): [string | null, string | null] => {
+    const doc = parse(xml)
+    const oe = Array.from(doc.getElementsByTagNameNS(oneNs, 'OE')).find((candidate) =>
+      Array.from(candidate.children).some(
+        (child) =>
+          child.localName === 'Meta' &&
+          child.getAttribute('name') === 'omk-type' &&
+          child.getAttribute('content') === type,
+      ),
+    )
+    assert.ok(oe, `测试前提：没有找到 omk-type=${type} 的 OE`)
+    const size = oe?.getElementsByTagNameNS(oneNs, 'Size')[0]
+    return [size?.getAttribute('width') ?? null, size?.getAttribute('height') ?? null]
+  }
+
+  // 表格：5 列基础总宽 600pt 超出列表内可用宽度 490pt，应均分为 98pt/列
+  const listTableXml = await buildListBlockXml(
+    ['- 列表内表格：', '', '  | A | B | C | D | E |', '  | - | - | - | - | - |', '  | 1 | 2 | 3 | 4 | 5 |'].join('\n'),
+  )
+  const listTableColumns = Array.from(parse(listTableXml).getElementsByTagNameNS(oneNs, 'Column'))
+  assert.equal(listTableColumns.length, 5, '测试前提：应生成 5 列表格')
+  assert.ok(
+    listTableColumns.every((column) => column.getAttribute('width') === '98.0'),
+    '列表项内表格列宽应缩到列表内可用宽度（98.0 × 5 = 490）',
+  )
+
+  // 引用块：单格表格列宽应为 490pt
+  const listQuoteXml = await buildListBlockXml('- 列表内引用：\n\n  > 引用内容')
+  const listQuoteTable = parse(listQuoteXml).getElementsByTagNameNS(oneNs, 'Table')[0]
+  assert.equal(
+    listQuoteTable?.getElementsByTagNameNS(oneNs, 'Column')[0]?.getAttribute('width'),
+    '490.0',
+    '列表项内引用表格应扣除列表缩进',
+  )
+
+  // 目录：表格基础宽度 529pt，扣除 44pt 后应为 485pt
+  const listTocXml = await buildListBlockXml('- 列表内目录：\n\n  [toc]')
+  const listTocTable = parse(listTocXml).getElementsByTagNameNS(oneNs, 'Table')[0]
+  assert.equal(
+    listTocTable?.getElementsByTagNameNS(oneNs, 'Column')[0]?.getAttribute('width'),
+    '485.0',
+    '列表项内目录表格应扣除列表缩进',
+  )
+
+  // 分隔线：图片宽度应由 534pt 缩到 490pt
+  const listHrXml = await buildListBlockXml('- 列表内分隔线：\n\n  ---')
+  assert.deepEqual(blockSize(listHrXml, 'hr'), ['490.0', '0.800000011920929'], '列表项内分隔线应扣除列表缩进')
+
+  // 图片：640×360 应等比缩到 490×275.6
+  const listImageNodes = await markdownToNodes('- 列表内图片：\n\n  ![大图](assets/logo.png)')
+  setListItemBlockImage(listImageNodes, testImage)
+  const listImageXml = buildPageXml(listImageNodes, { pageId, name: 'test' })
+  assert.deepEqual(blockSize(listImageXml, 'image'), ['490', '275.6'], '列表项内图片应等比缩到列表内可用宽度')
+
+  // Mermaid：520×260 应等比缩到 490×245
+  const listMermaidNodes = await markdownToNodes('- 列表内图表：\n\n  ```mermaid\n  graph TD\n  A-->B\n  ```')
+  setListItemBlockImage(listMermaidNodes, { ...testImage, width: 520, height: 260 })
+  const listMermaidXml = buildPageXml(listMermaidNodes, { pageId, name: 'test' })
+  assert.deepEqual(blockSize(listMermaidXml, 'mermaid'), ['490', '245'], '列表项内 Mermaid 应等比缩到列表内可用宽度')
+
+  // Markmap：520×260 应等比缩到 490×245
+  const listMarkmapNodes = await markdownToNodes('- 列表内导图：\n\n  ```markmap\n  # 根\n  ```')
+  setListItemBlockImage(listMarkmapNodes, { ...testImage, width: 520, height: 260 })
+  const listMarkmapXml = buildPageXml(listMarkmapNodes, { pageId, name: 'test' })
+  assert.deepEqual(blockSize(listMarkmapXml, 'markmap'), ['490', '245'], '列表项内 Markmap 应等比缩到列表内可用宽度')
+}
 
 // 2.1) 常见编程语言的语法高亮（未加载语言会退回单色纯文本）
 const commonSyntaxSamples: Array<[string, string]> = [
@@ -244,6 +380,22 @@ for (const [alias, sample] of aliasSamples) {
   const colors = new Set(highlighted.lines.flatMap((line) => line.html.match(/color:#[0-9a-fA-F]{6}/g) ?? []))
   assert.ok(colors.size >= 2, `${alias}: 别名未进行语法高亮（颜色种类：${colors.size}）`)
 }
+// 代码围栏语言名大小写不敏感（Shiki 语言 id 为小写），同时保留原始围栏语言用于还原
+const upperLangMd = ['```Python', '# 示例', 'def hello():', '    print("hi")', '```'].join('\n')
+const upperLangNodes = await markdownToNodes(upperLangMd)
+assert.equal(upperLangNodes[0]?.kind, 'code', '大写语言名代码块应正常解析')
+if (upperLangNodes[0]?.kind === 'code') {
+  assert.equal(upperLangNodes[0].lang, 'Python', '原始围栏语言名应保留')
+  const upperColors = new Set(
+    upperLangNodes[0].lines.flatMap((line) => line.html.match(/color:#[0-9a-fA-F]{6}/g) ?? []),
+  )
+  assert.ok(upperColors.size >= 2, '大写语言名（如 Python）也应启用语法高亮')
+}
+assert.equal(
+  parseOneNotePage(buildPageXml(upperLangNodes, { pageId, name: 'test' }), parse).markdown,
+  upperLangMd,
+  '大写语言名代码块往返应保留原围栏语言',
+)
 
 // 3. 行内公式、块级公式与公式段落中的 XML 特殊字符
 const mathMd = [
@@ -311,6 +463,39 @@ const quoteMd = [
   '> > > 用："这是引文中的引文。"',
 ].join('\n')
 const quoteCase = await checkRoundTrip('引用与嵌套引用', quoteMd)
+const quoteBlankMd = [
+  '> 引用第一段文字。',
+  '>',
+  '> 引用第二段文字。',
+  '>',
+  '> [^q]: 引用内的脚注定义',
+  '>',
+  '> > 引用里的嵌套引用',
+].join('\n')
+await checkRoundTrip('引用块空行与脚注', quoteBlankMd)
+const quoteCodeBlankMd = [
+  '> 引用里的 Mermaid：',
+  '>',
+  '> ```mermaid',
+  '> graph LR',
+  '>   A --> B',
+  '> ```',
+].join('\n')
+await checkRoundTrip('引用块代码空行', quoteCodeBlankMd)
+const interleavedListMd = [
+  '- 第一段说明',
+  '',
+  '  子列表之前的第二段',
+  '',
+  '  - 第一个子列表项',
+  '',
+  '  两个子列表之间的段落',
+  '',
+  '  - 第二个子列表项',
+  '',
+  '  最后的段落',
+].join('\n')
+await checkRoundTrip('列表项内段落与子列表顺序', interleavedListMd)
 {
   const quoteNs = 'http://schemas.microsoft.com/office/onenote/2013/onenote'
   const quoteDoc = parse(quoteCase.xml)
@@ -418,6 +603,51 @@ const footnoteDefMd = '这是一个脚注引用的示例[^1]。\n\n[^1]: 这是�
 const footnoteDefCase = await checkRoundTrip('脚注定义保留', footnoteDefMd)
 assert.ok(footnoteDefCase.xml.includes('这是脚注文本。'), '脚注定义文字不应丢失')
 assert.ok(footnoteDefCase.xml.includes('[^1]: 这是脚注文本。'), '脚注定义源码应保留在渲染内容中')
+// 列表项内缩进的脚注定义同样不能被当成链接引用定义吞掉
+const indentedFootnoteMd = [
+  '- 无序列表项',
+  '',
+  '  - 子项（缩进2空格）[^1]',
+  '',
+  '  [^1]: 二基础语法样例附效果对比',
+  '',
+  '- **注脚**：',
+  '  需要解释的术语[^2]',
+  '',
+  '  [^2]: 这里是注释内容',
+].join('\n')
+const indentedFootnoteNodes = await markdownToNodes(indentedFootnoteMd)
+const indentedFootnoteLists = indentedFootnoteNodes.filter(
+  (node): node is Extract<MdNode, { kind: 'list' }> => node.kind === 'list',
+)
+const firstFootnoteItem = indentedFootnoteLists[0]?.items[0]
+assert.ok(
+  firstFootnoteItem?.blocks?.some(
+    (block) => block.kind === 'node' && block.node.kind === 'paragraph' && block.node.source.includes('[^1]: 二基础语法样例附效果对比'),
+  ),
+  '列表项内缩进的脚注定义应挂在列表项 blocks 中，跟随列表缩进',
+)
+const noteFootnoteItem = indentedFootnoteLists
+  .flatMap((list) => list.items)
+  .find((item) => item.source.startsWith('**注脚**'))
+assert.ok(
+  noteFootnoteItem && !noteFootnoteItem.blocks?.length && noteFootnoteItem.source.includes('[^2]: 这里是注释内容'),
+  '无子列表的列表项内脚注定义应并入同一列表项正文，保持与列表项文字左对齐',
+)
+const indentedFootnoteHtml = nodesToPreviewHtml(indentedFootnoteNodes)
+assert.ok(indentedFootnoteHtml.includes('二基础语法样例附效果对比'), '列表内缩进的脚注定义不应丢失（[^1]）')
+assert.ok(indentedFootnoteHtml.includes('这里是注释内容'), '列表内缩进的脚注定义不应丢失（[^2]）')
+assert.ok(indentedFootnoteHtml.includes('[^1]') && indentedFootnoteHtml.includes('[^2]'), '脚注引用应保持字面文本')
+assert.ok(!indentedFootnoteHtml.includes('>^1</a>') && !indentedFootnoteHtml.includes('>^2</a>'), '脚注引用不应被当成链接')
+const indentedFootnoteXml = buildPageXml(indentedFootnoteNodes, { pageId, name: 'test' })
+assert.ok(indentedFootnoteXml.includes('二基础语法样例附效果对比'), '脚注定义 [^1] 应写入页面')
+assert.ok(indentedFootnoteXml.includes('这里是注释内容'), '脚注定义 [^2] 应写入页面')
+const indentedFootnoteParsed = parseOneNotePage(indentedFootnoteXml, parse)
+assert.ok(indentedFootnoteParsed.markdown.includes('  [^1]: 二基础语法样例附效果对比'), '脚注定义 [^1] 源码应可还原')
+assert.ok(indentedFootnoteParsed.markdown.includes('  [^2]: 这里是注释内容'), '脚注定义 [^2] 源码应可还原')
+await checkRoundTrip('有序列表内脚注缩进', '1. 第一项\n\n   [^o]: 有序列表脚注')
+await checkRoundTrip('有序列表编号保留', '1. 第一项\n2. 第二项\n3. 第三项')
+await checkRoundTrip('有序列表括号编号保留', '1) 第一项\n2) 第二项')
 
 // 8. [toc] 目录：按标题层级嵌套并生成 OneNote 页内链接占位
 const tocMd = [
@@ -586,6 +816,16 @@ const mermaidNodes: MdNode[] = [
   },
 ]
 assert.equal((await markdownToNodes('```mermaid\n' + mermaidSource + '\n```'))[0]?.kind, 'mermaid')
+assert.equal((await markdownToNodes('```Mermaid\n' + mermaidSource + '\n```'))[0]?.kind, 'mermaid', '大写 Mermaid 围栏应识别为 mermaid')
+// 列表项内的 markmap/mermaid 也应被渲染管线递归处理
+const listDiagramNodes = await markdownToNodes('- 带图表：\n\n  ```markmap\n  # 根\n  ```')
+const listDiagramRendered = await renderMermaidNodes(listDiagramNodes)
+const listDiagramItem = listDiagramRendered[0]?.kind === 'list' ? listDiagramRendered[0].items[0] : null
+assert.equal(
+  listDiagramItem?.blocks?.[0]?.kind === 'node' ? listDiagramItem.blocks[0].node.kind : null,
+  'code',
+  '列表项内的 markmap 应递归执行渲染/回退逻辑',
+)
 const mermaidXml = buildPageXml(mermaidNodes, { pageId, name: 'test' })
 assert.ok(mermaidXml.includes('name="omk-type" content="mermaid"'), '缺少 omk-type=mermaid')
 assert.ok(mermaidXml.includes('<one:Image'), '缺少 one:Image 节点')

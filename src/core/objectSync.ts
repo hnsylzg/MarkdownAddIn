@@ -9,7 +9,7 @@
  * 4. 新插入的对象没有匹配项，不生成 objectID，由 OneNote 分配；
  * 5. 已删除对象的 objectID 不会进入新 XML，因而不会残留旧内容。
  */
-import type { MdNode } from './types'
+import type { ListItem, MdNode } from './types'
 import { ONE_NAMESPACE } from './types'
 import type { ObjectIdSource } from './xmlBuilder'
 import { browserParse, metaValue, type ParseXml } from './xmlParser'
@@ -157,13 +157,14 @@ export function sourcesFromNodes(nodes: MdNode[]): string[] {
           }
           break
         case 'list': {
-          const visitItems = (items: typeof node.items) => {
-            for (const item of items) {
-              result.push(item.source)
-              visitItems(item.children)
+          const visitItem = (item: ListItem) => {
+            result.push(item.source)
+            for (const block of item.blocks ?? []) {
+              if (block.kind === 'subitem') visitItem(block.item)
+              else visit([block.node])
             }
           }
-          visitItems(node.items)
+          for (const item of node.items) visitItem(item)
           break
         }
         case 'table':

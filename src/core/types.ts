@@ -10,23 +10,39 @@ export interface Inline {
   html: string
 }
 
+export type ListItemBlock =
+  | { kind: 'subitem'; item: ListItem }
+  | { kind: 'node'; node: MdNode }
+
 export interface ListItem {
   source: string
   html: string
   /** 本项自身的标记类型；混排的有序/无序/任务列表按项分别记录。 */
   ordered?: boolean
+  /** 有序列表项的原始编号标记，如 `2.` / `1)`（用于还原源码）。 */
+  marker?: string
   /** 该项是独立列表块的第一项，且源码中前面有空行（用于还原列表间的空行）。 */
   breakBefore?: boolean
   /** 存在时表示任务项，对应 `<one:Tag index="0" completed="..."/>`。 */
   task?: { done: boolean }
-  /** 嵌套子项，对应 `<one:OEChildren>`。 */
-  children: ListItem[]
+  /** 首段之后按源码顺序排列的嵌套子列表项与附加块，对应 `<one:OEChildren>`。 */
+  blocks?: ListItemBlock[]
 }
 
 /** 引用块内按源码顺序排列的内容块。 */
 export type BlockquoteContent =
-  | { kind: 'paragraph'; paragraph: Inline }
-  | { kind: 'node'; node: MdNode }
+  | {
+      kind: 'paragraph'
+      paragraph: Inline
+      /** 源码中该块前面是否有空引用行（`>`）。 */
+      breakBefore?: boolean
+    }
+  | {
+      kind: 'node'
+      node: MdNode
+      /** 源码中该块前面是否有空引用行（`>`）。 */
+      breakBefore?: boolean
+    }
 
 /** `[toc]` 目录条目：按标题层级嵌套。 */
 export interface TocEntry {

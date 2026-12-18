@@ -1,4 +1,4 @@
-import type { Inline, ListItem, MdNode, MermaidImage, TocEntry } from './types'
+import type { BlockquoteContent, Inline, ListItem, MdNode, MermaidImage, TocEntry } from './types'
 import { ONE_NAMESPACE } from './types'
 import { sourcesFromNodes, structureAnchor, type StructureRole } from './objectSync'
 import {
@@ -131,19 +131,31 @@ function xmlAttr(name: string, value: string): string {
   return value ? ` ${name}="${escapeXmlAttribute(value)}"` : ''
 }
 
-/** 按引用嵌套深度缩小宽度（pt）：每深一层减去 quoteNestedStep。 */
-function shrinkWidthForQuote(theme: MarkdownAddInTheme, baseWidth: string, quoteDepth: number): string {
-  if (quoteDepth <= 0) return baseWidth
+/**
+ * 按容器嵌套缩小宽度（pt）：
+ * - 引用块每深一层减去 quoteNestedStep（单元格内边距）；
+ * - OEChildren 缩进每深一层减去页面缩进 `indents.indent`（列表项及其子块）。
+ */
+function shrinkWidthForNesting(
+  theme: MarkdownAddInTheme,
+  baseWidth: string,
+  quoteDepth: number,
+  indentDepth = 0,
+): string {
+  if (quoteDepth <= 0 && indentDepth <= 0) return baseWidth
   const base = Number.parseFloat(baseWidth)
-  const step = Number.parseFloat(theme.layout.columns.quoteNestedStep)
-  if (!Number.isFinite(base) || !Number.isFinite(step) || step <= 0) return baseWidth
-  const value = Math.max(1, base - step * quoteDepth)
-  return Number.isInteger(value) ? `${value}.0` : String(value)
+  if (!Number.isFinite(base)) return baseWidth
+  let value = base
+  const quoteStep = Number.parseFloat(theme.layout.columns.quoteNestedStep)
+  if (quoteDepth > 0 && Number.isFinite(quoteStep) && quoteStep > 0) value -= quoteStep * quoteDepth
+  const indentStep = Number.parseFloat(theme.page.indents.indent)
+  if (indentDepth > 0 && Number.isFinite(indentStep) && indentStep > 0) value -= indentStep * indentDepth
+  return formatNumber(Math.max(1, value))
 }
 
-/** 引用块内部（嵌套引用 / 代码块等）的单格表格列宽。 */
-function quoteTableWidth(theme: MarkdownAddInTheme, quoteDepth: number): string {
-  return shrinkWidthForQuote(theme, theme.layout.columns.singleCell, quoteDepth)
+/** 当前嵌套位置可用的单格表格列宽（代码块 / 引用块等）。 */
+function availableTableWidth(theme: MarkdownAddInTheme, quoteDepth: number, indentDepth = 0): string {
+  return shrinkWidthForNesting(theme, theme.layout.columns.singleCell, quoteDepth, indentDepth)
 }
 
 function formatNumber(value: number): string {
@@ -320,6 +332,7 @@ function headingXml(
   node: Extract<MdNode, { kind: 'heading' }>,
   extraChildren?: () => string,
   quoteDepth = 0,
+  indentDepth = 0,
 ): string {
   const theme = opts.theme ?? DEFAULT_THEME
   const level = Math.min(6, Math.max(1, node.level))
@@ -350,7 +363,9 @@ function headingXml(
     : ''
   const html = nativeHeading ? node.html : `<span style='${theme.inline.heading}'>${node.html}</span>`
   const own = objectAttrs(ids, node.source)
-  const childContent = (node.children.length ? nodesXml(node.children, opts, ids, quoteDepth) : '') + (extraChildren?.() ?? '')
+  const childContent =
+    (node.children.length ? nodesXml(node.children, opts, ids, quoteDepth, indentDepth + 1) : '') +
+    (extraChildren?.() ?? '')
   const children = childContent ? `<one:OEChildren>${childContent}</one:OEChildren>` : ''
   return (
     `<one:OE${own} alignment="left"${spacingAttrs} quickStyleIndex="${quickStyle}"${attributes}>` +
@@ -362,7 +377,14 @@ function headingXml(
   )
 }
 
-function listItemXml(opts: BuildOptions, ids: ObjectIds, item: ListItem, ordered: boolean): string {
+function listItemXml(
+  opts: BuildOptions,
+  ids: ObjectIds,
+  item: ListItem,
+  ordered: boolean,
+  quoteDepth = 0,
+  itemDepth = 1,
+): string {
   const theme = opts.theme ?? DEFAULT_THEME
   const bodyStyleValue = bodyStyle(theme)
   const style = bodyStyleValue ? ` style="${escapeXmlAttribute(bodyStyleValue)}"` : ''
@@ -381,13 +403,19 @@ function listItemXml(opts: BuildOptions, ids: ObjectIds, item: ListItem, ordered
       ? ''
       : `<one:List><one:Bullet bullet="${escapeXmlAttribute(theme.layout.list.bullet)}" fontSize="${escapeXmlAttribute(markerSize)}"/></one:List>`
   const metaXml = meta('omk-source', item.source)
+  const markerMeta = ordered && item.marker ? meta('omk-list-marker', item.marker) : ''
   const own = objectAttrs(ids, item.source)
   const nestedLayout =
     xmlAttr('listSpacing', theme.layout.list.nested.listSpacing) +
     xmlAttr('listAlignment', theme.layout.list.nested.listAlignment)
-  const children = item.children.length
-    ? `<one:OEChildren><one:ChildOELayout${nestedLayout}/>${item.children.map((child) => listItemXml(opts, ids, child, child.ordered ?? ordered)).join('')}</one:OEChildren>`
-    : ''
+  const childContent = (item.blocks ?? [])
+    .map((block) =>
+      block.kind === 'subitem'
+        ? listItemXml(opts, ids, block.item, block.item.ordered ?? ordered, quoteDepth, itemDepth + 1)
+        : nodeXml(block.node as NonListMdNode, opts, ids, undefined, quoteDepth, itemDepth + 1),
+    )
+    .join('')
+  const children = childContent ? `<one:OEChildren><one:ChildOELayout${nestedLayout}/>${childContent}</one:OEChildren>` : ''
   const spacing =
     xmlAttr('spaceBefore', theme.layout.oe.spaceBefore) +
     xmlAttr('spaceAfter', theme.layout.oe.spaceAfter) +
@@ -395,8 +423,8 @@ function listItemXml(opts: BuildOptions, ids: ObjectIds, item: ListItem, ordered
   // 顺序必须是 Meta 先于 List/T：OneNote 2013 schema 不接受 List 之后的 Meta。
   const breakMeta = item.breakBefore ? meta('omk-list-break', '1') : ''
   const inner = isTask
-    ? tag + metaXml + breakMeta + list + textRun(item.html)
-    : metaXml + breakMeta + list + textRun(item.html)
+    ? tag + metaXml + markerMeta + breakMeta + list + textRun(item.html)
+    : metaXml + markerMeta + breakMeta + list + textRun(item.html)
   return `<one:OE${own} alignment="left"${spacing} quickStyleIndex="${isTask ? QS.task : ordered ? QS.ol : QS.ul}"${style}>${inner + children}</one:OE>`
 }
 
@@ -411,15 +439,28 @@ function anchorSource(node: MdNode): string {
 type NonListMdNode = Exclude<MdNode, { kind: 'list' }>
 type ListNode = Extract<MdNode, { kind: 'list' }>
 type SequenceItem =
-  | { kind: 'node'; node: MdNode }
-  | { kind: 'quoteParagraph'; paragraph: Inline }
+  | { kind: 'node'; node: MdNode; quoteBreak?: boolean }
+  | { kind: 'quoteParagraph'; paragraph: Inline; quoteBreak?: boolean }
 
 function isListSequenceItem(item: SequenceItem): item is { kind: 'node'; node: ListNode } {
   return item.kind === 'node' && item.node.kind === 'list'
 }
 
-function quoteParagraphXml(ids: ObjectIds, theme: MarkdownAddInTheme, paragraph: Inline, children?: () => string): string {
-  return simpleObject(ids, theme, QS.quote, '', textContent(paragraph.source, paragraph.html), paragraph.source, children)
+function quoteParagraphXml(
+  ids: ObjectIds,
+  theme: MarkdownAddInTheme,
+  paragraph: Inline,
+  children?: () => string,
+  breakBefore = false,
+): string {
+  const inner = (breakBefore ? meta('omk-quote-break', '1') : '') + textContent(paragraph.source, paragraph.html)
+  return simpleObject(ids, theme, QS.quote, '', inner, paragraph.source, children)
+}
+
+/** 在节点 OE 开头插入引用块空行标记 Meta。 */
+function withQuoteBreak(xml: string, breakBefore?: boolean): string {
+  if (!breakBefore || !xml) return xml
+  return xml.replace(/^(<one:OE\b[^>]*>)/, `$1${meta('omk-quote-break', '1')}`)
 }
 
 function tocEntriesXml(
@@ -464,6 +505,7 @@ function tocXml(
   ids: ObjectIds,
   theme: MarkdownAddInTheme,
   quoteDepth = 0,
+  indentDepth = 0,
 ): string {
   const source = node.source || '[toc]'
   const own = objectAttrs(ids, source)
@@ -475,7 +517,7 @@ function tocXml(
   const tocLayout =
     xmlAttr('spaceAfter', theme.layout.toc.tableLayoutAfter) +
     xmlAttr('listSpacing', theme.layout.list.nested.listSpacing)
-  const width = shrinkWidthForQuote(theme, theme.layout.columns.toc, quoteDepth)
+  const width = shrinkWidthForNesting(theme, theme.layout.columns.toc, quoteDepth, indentDepth)
   return (
     `<one:OE${own} alignment="left">${meta('omk-source', source)}${meta('omk-type', 'toc')}` +
     `<one:Table${table} bordersVisible="false" hasHeaderRow="false">` +
@@ -491,13 +533,14 @@ function nodeXml(
   ids: ObjectIds,
   extraChildren?: () => string,
   quoteDepth = 0,
+  indentDepth = 0,
 ): string {
   const theme = opts.theme ?? DEFAULT_THEME
   switch (node.kind) {
     case 'paragraph':
       return simpleObject(ids, theme, QS.p, '', textContent(node.source, node.html), node.source, extraChildren, node.align ?? 'left')
     case 'heading':
-      return headingXml(opts, ids, node, extraChildren, quoteDepth)
+      return headingXml(opts, ids, node, extraChildren, quoteDepth, indentDepth)
     case 'code': {
       const source = anchorSource(node)
       const own = objectAttrs(ids, undefined, { role: 'code', source })
@@ -517,7 +560,7 @@ function nodeXml(
             )
             .join(''),
         false,
-        quoteTableWidth(theme, quoteDepth),
+        availableTableWidth(theme, quoteDepth, indentDepth),
       )
       const blockSpacing =
         xmlAttr('spaceBefore', theme.layout.code.blockSpacing.spaceBefore) +
@@ -525,7 +568,7 @@ function nodeXml(
       return `<one:OE${own} alignment="left"${blockSpacing}>${meta('omk-type', `code-${node.lang}`)}${table}${oeChildrenXml(extraChildren)}</one:OE>`
     }
     case 'toc':
-      return tocXml(node, ids, theme, quoteDepth)
+      return tocXml(node, ids, theme, quoteDepth, indentDepth)
     case 'frontmatter':
       return ''
     case 'hr': {
@@ -534,7 +577,7 @@ function nodeXml(
       const spacing =
         xmlAttr('spaceBefore', theme.layout.hr.spacing.spaceBefore) +
         xmlAttr('spaceAfter', theme.layout.hr.spacing.spaceAfter)
-      const hrWidth = shrinkWidthForQuote(theme, theme.layout.hr.width, quoteDepth)
+      const hrWidth = shrinkWidthForNesting(theme, theme.layout.hr.width, quoteDepth, indentDepth)
       return (
         `<one:OE${own} alignment="center"${spacing}>` +
         meta('omk-type', 'hr') +
@@ -549,7 +592,7 @@ function nodeXml(
       // 嵌套引用（引用块内的引用块）：外层 OE 段前 5.5，表格边框可见，与 OneMark 导出对齐
       const nested = quoteDepth > 0
       const quote = theme.layout.quote
-      const quoteWidth = quoteTableWidth(theme, quoteDepth)
+      const quoteWidth = availableTableWidth(theme, quoteDepth, indentDepth)
       const table = singleCellTable(
         ids,
         theme,
@@ -557,15 +600,17 @@ function nodeXml(
         quote.tableLayoutAfter,
         source,
         () => {
-          const content =
+          const content: BlockquoteContent[] =
             node.blocks ?? [
               ...node.paragraphs.map((paragraph) => ({ kind: 'paragraph' as const, paragraph })),
               ...node.children.map((child) => ({ kind: 'node' as const, node: child })),
             ]
           const items: SequenceItem[] = content.map((block): SequenceItem =>
-            block.kind === 'paragraph' ? { kind: 'quoteParagraph', paragraph: block.paragraph } : { kind: 'node', node: block.node },
+            block.kind === 'paragraph'
+              ? { kind: 'quoteParagraph', paragraph: block.paragraph, quoteBreak: block.breakBefore }
+              : { kind: 'node', node: block.node, quoteBreak: block.breakBefore },
           )
-          return renderSequence(items, opts, ids, quoteDepth + 1)
+          return renderSequence(items, opts, ids, quoteDepth + 1, indentDepth)
         },
         nested ? quote.nestedBordersVisible : quote.bordersVisible,
         quoteWidth,
@@ -577,7 +622,7 @@ function nodeXml(
     case 'table': {
       const columns = Math.max(1, ...node.rows.map((row) => row.length))
       const baseColumnWidth = Number.parseFloat(theme.layout.columns.table)
-      const availableWidth = Number.parseFloat(quoteTableWidth(theme, quoteDepth))
+      const availableWidth = Number.parseFloat(availableTableWidth(theme, quoteDepth, indentDepth))
       const totalBaseWidth = baseColumnWidth * columns
       const columnWidth =
         Number.isFinite(baseColumnWidth) &&
@@ -633,12 +678,24 @@ function nodeXml(
     case 'mermaid': {
       // Mermaid 渲染链路暂不纳入主题，保持原有页面 XML 样式。
       const own = objectAttrs(ids, node.source)
-      const image = imageXml(node.image, ids, node.source)
+      let image = node.image
+      if (image && (quoteDepth > 0 || indentDepth > 0)) {
+        const availableWidth = Number.parseFloat(availableTableWidth(theme, quoteDepth, indentDepth))
+        if (Number.isFinite(availableWidth) && image.width > availableWidth) {
+          const scale = availableWidth / image.width
+          image = {
+            ...image,
+            width: Math.max(1, Math.round(image.width * scale * 10) / 10),
+            height: Math.max(1, Math.round(image.height * scale * 10) / 10),
+          }
+        }
+      }
+      const imageElement = imageXml(image, ids, node.source)
       return (
         `<one:OE${own} alignment="center" spaceBefore="8.8" spaceAfter="8.8" quickStyleIndex="${QS.math}">` +
         meta('omk-source', node.source) +
         meta('omk-type', 'mermaid') +
-        image +
+        imageElement +
         oeChildrenXml(extraChildren) +
         '</one:OE>'
       )
@@ -646,8 +703,8 @@ function nodeXml(
     case 'markmap': {
       const own = objectAttrs(ids, node.source)
       let image = node.image
-      if (quoteDepth > 0 && image) {
-        const availableWidth = Number.parseFloat(quoteTableWidth(theme, quoteDepth))
+      if (image && (quoteDepth > 0 || indentDepth > 0)) {
+        const availableWidth = Number.parseFloat(availableTableWidth(theme, quoteDepth, indentDepth))
         if (Number.isFinite(availableWidth) && image.width > availableWidth) {
           const scale = availableWidth / image.width
           image = {
@@ -670,7 +727,7 @@ function nodeXml(
       const own = objectAttrs(ids, node.source)
       const imageAttrs = objectAttrs(ids, undefined, { role: 'Image', source: node.source })
       const image = node.image ?? { format: 'png' as const, data: TRANSPARENT_PNG, width: 1, height: 1 }
-      const availableWidth = Number.parseFloat(quoteTableWidth(theme, quoteDepth))
+      const availableWidth = Number.parseFloat(availableTableWidth(theme, quoteDepth, indentDepth))
       let imageWidth = image.width
       let imageHeight = image.height
       if (Number.isFinite(availableWidth) && imageWidth > availableWidth) {
@@ -697,17 +754,32 @@ function nodeXml(
   }
 }
 
-function listItemsXml(lists: ListNode[], opts: BuildOptions, ids: ObjectIds): string {
+function listItemsXml(
+  lists: ListNode[],
+  opts: BuildOptions,
+  ids: ObjectIds,
+  quoteDepth = 0,
+  itemDepth = 1,
+): string {
   return lists
-    .map((list) => list.items.map((item) => listItemXml(opts, ids, item, list.ordered)).join(''))
+    .map((list) =>
+      list.items.map((item) => listItemXml(opts, ids, item, list.ordered, quoteDepth, itemDepth)).join(''),
+    )
     .join('')
 }
 
 /** 列表位于序列开头、没有可挂载的前驱块时使用的容器 OE。 */
-function listContainerXml(lists: ListNode[], opts: BuildOptions, ids: ObjectIds): string {
+function listContainerXml(
+  lists: ListNode[],
+  opts: BuildOptions,
+  ids: ObjectIds,
+  quoteDepth = 0,
+  indentDepth = 0,
+): string {
   const source = anchorSource(lists[0]!)
   const own = objectAttrs(ids, undefined, { role: 'list', source })
-  const items = listItemsXml(lists, opts, ids)
+  // 列表项位于容器 OE 的 OEChildren 中，比当前基线深一层
+  const items = listItemsXml(lists, opts, ids, quoteDepth, indentDepth + 1)
   return `<one:OE${own} alignment="left">${meta('omk-type', 'list')}<one:OEChildren>${items}</one:OEChildren></one:OE>`
 }
 
@@ -716,7 +788,13 @@ function listContainerXml(lists: ListNode[], opts: BuildOptions, ids: ObjectIds)
  * 而是由宿主块在自身 OEChildren 中传入列表项，使其比普通段落深一层，和 OneNote 手动输入的列表一致，
  * 同时不会额外产生空段落行。只有列表位于序列开头、没有可挂载的前驱块时才生成空的列表容器 OE。
  */
-function renderSequence(items: SequenceItem[], opts: BuildOptions, ids: ObjectIds, quoteDepth = 0): string {
+function renderSequence(
+  items: SequenceItem[],
+  opts: BuildOptions,
+  ids: ObjectIds,
+  quoteDepth = 0,
+  indentDepth = 0,
+): string {
   const out: string[] = []
   let index = 0
   while (index < items.length) {
@@ -729,7 +807,7 @@ function renderSequence(items: SequenceItem[], opts: BuildOptions, ids: ObjectId
         lists.push(current.node)
         index++
       }
-      out.push(listContainerXml(lists, opts, ids))
+      out.push(listContainerXml(lists, opts, ids, quoteDepth, indentDepth))
       continue
     }
     const following: ListNode[] = []
@@ -740,24 +818,31 @@ function renderSequence(items: SequenceItem[], opts: BuildOptions, ids: ObjectId
       following.push(candidate.node)
       next++
     }
-    const children = following.length ? () => listItemsXml(following, opts, ids) : undefined
+    // 列表项挂在前驱块的 OEChildren 中，比前驱块深一层
+    const children = following.length
+      ? () => listItemsXml(following, opts, ids, quoteDepth, indentDepth + 1)
+      : undefined
     const xml =
       item.kind === 'node'
-        ? nodeXml(item.node as NonListMdNode, opts, ids, children, quoteDepth)
-        : quoteParagraphXml(ids, opts.theme ?? DEFAULT_THEME, item.paragraph, children)
+        ? withQuoteBreak(
+            nodeXml(item.node as NonListMdNode, opts, ids, children, quoteDepth, indentDepth),
+            item.quoteBreak,
+          )
+        : quoteParagraphXml(ids, opts.theme ?? DEFAULT_THEME, item.paragraph, children, item.quoteBreak)
     if (xml) out.push(xml)
-    else if (following.length) out.push(listContainerXml(following, opts, ids))
+    else if (following.length) out.push(listContainerXml(following, opts, ids, quoteDepth, indentDepth))
     index = next
   }
   return out.join('')
 }
 
-function nodesXml(nodes: MdNode[], opts: BuildOptions, ids: ObjectIds, quoteDepth = 0): string {
+function nodesXml(nodes: MdNode[], opts: BuildOptions, ids: ObjectIds, quoteDepth = 0, indentDepth = 0): string {
   return renderSequence(
     nodes.map((node): SequenceItem => ({ kind: 'node', node })),
     opts,
     ids,
     quoteDepth,
+    indentDepth,
   )
 }
 

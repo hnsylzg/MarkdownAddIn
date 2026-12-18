@@ -1,5 +1,5 @@
 import MarkdownIt from 'markdown-it'
-import type { StateInline, Token } from 'markdown-it'
+import type { StateBlock, StateInline, Token } from 'markdown-it'
 import { createHighlighterCore, type HighlighterCore } from 'shiki/core'
 import { createJavaScriptRegexEngine } from 'shiki/engine/javascript'
 import githubDark from 'shiki/themes/github-dark.mjs'
@@ -83,7 +83,7 @@ import 'mathjax-full/js/input/tex/textmacros/TextMacrosConfiguration.js'
 import 'mathjax-full/js/input/tex/unicode/UnicodeConfiguration.js'
 import 'mathjax-full/js/input/tex/verb/VerbConfiguration.js'
 import type { MmlNode } from 'mathjax-full/js/core/MmlTree/MmlNode.js'
-import type { BlockquoteContent, Inline, ListItem, MdNode, TocEntry } from './types'
+import type { BlockquoteContent, Inline, ListItem, ListItemBlock, MdNode, TocEntry } from './types'
 
 export const INLINE_CODE_STYLE = inlineCodeStyle(DEFAULT_THEME)
 export const INLINE_TT_STYLE = inlineTtStyle(DEFAULT_THEME)
@@ -280,8 +280,51 @@ function mathInlineRule(state: StateInline, silent: boolean): boolean {
   return true
 }
 
+/**
+ * 脚注定义 `[^1]: 文本` 与 markdown-it 的链接引用定义语法冲突。
+ * 在 reference 规则之前接管它，按普通段落输出；markdown-it 已经处理过列表/引用嵌套上下文，
+ * 因此缩进列表、引用块等位置都能正确识别，也不会进入代码围栏/缩进代码块。
+ */
+function footnoteDefinitionRule(state: StateBlock, startLine: number, endLine: number, silent: boolean): boolean {
+  if (state.sCount[startLine]! - state.blkIndent >= 4) return false
+  const pos = state.bMarks[startLine]! + state.tShift[startLine]!
+  const line = state.src.slice(pos, state.eMarks[startLine])
+  if (!/^\[\^[^\]\n]+\]:/.test(line)) return false
+  if (silent) return true
+
+  const terminatorRules = state.md.block.ruler.getRules('paragraph')
+  const oldParentType = state.parentType
+  state.parentType = 'paragraph'
+  let nextLine = startLine + 1
+  for (; nextLine < endLine && !state.isEmpty(nextLine); nextLine++) {
+    if (state.sCount[nextLine]! - state.blkIndent > 3) continue
+    if (state.sCount[nextLine]! < 0) continue
+    let terminate = false
+    for (const rule of terminatorRules) {
+      if (rule(state, nextLine, endLine, true)) {
+        terminate = true
+        break
+      }
+    }
+    if (terminate) break
+  }
+  state.parentType = oldParentType
+
+  const content = state.getLines(startLine, nextLine, state.blkIndent, false).trim()
+  state.line = nextLine
+  const tokenOpen = state.push('paragraph_open', 'p', 1)
+  tokenOpen.map = [startLine, state.line]
+  const tokenInline = state.push('inline', '', 0)
+  tokenInline.content = content
+  tokenInline.map = [startLine, state.line]
+  tokenInline.children = []
+  state.push('paragraph_close', 'p', -1)
+  return true
+}
+
 function createMarkdownIt() {
   const md = new MarkdownIt({ html: true, linkify: true })
+  md.block.ruler.before('reference', 'footnote_definition', footnoteDefinitionRule)
   md.inline.ruler.before('emphasis', 'math_inline', mathInlineRule)
   md.inline.ruler.before('emphasis', 'sup', superscriptRule)
   md.inline.ruler.before('emphasis', 'sub', subscriptRule)
@@ -530,7 +573,8 @@ async function highlightLines(code: string, lang: string, theme: MarkdownAddInTh
   if (!shikiTheme) return lines.map((line) => escapeHtml(line))
   try {
     const highlighter = await getHighlighter()
-    const resolved = ALIASES[lang] ?? lang
+    const normalizedLang = lang.toLowerCase()
+    const resolved = ALIASES[normalizedLang] ?? normalizedLang
     if (!highlighter.getLoadedLanguages().includes(resolved)) throw new Error(`language not loaded: ${lang}`)
     if (!highlighter.getLoadedThemes().includes(shikiTheme)) throw new Error(`theme not loaded: ${shikiTheme}`)
     return highlighter.codeToTokensBase(code, { lang: resolved, theme: shikiTheme }).map((line) =>
@@ -583,12 +627,17 @@ async function readBlocks(
   endType: string,
   theme: MarkdownAddInTheme = DEFAULT_THEME,
   quoteDepth = 0,
+  ranges?: Array<{ start: number; end: number } | null>,
 ): Promise<{ nodes: MdNode[]; next: number }> {
   const nodes: MdNode[] = []
   let i = start
   while (i < tokens.length && tokens[i].type !== endType) {
+    const tokenMap = tokens[i]?.map
     const result = await readBlock(tokens, i, theme, quoteDepth)
-    if (result.node) nodes.push(result.node)
+    if (result.node) {
+      nodes.push(result.node)
+      ranges?.push(tokenMap ? { start: tokenMap[0], end: tokenMap[1] } : null)
+    }
     i = result.next
   }
   return { nodes, next: Math.min(i + 1, tokens.length) }
@@ -658,7 +707,7 @@ async function readBlock(
       const lang = token.info.trim().split(/\s+/)[0] ?? ''
       const code = token.content.replace(/\n$/, '')
       // mermaid / markmap 代码块保留原始源码，图像由前端异步渲染后填入 image 字段
-      if (lang === 'mermaid') return { node: { kind: 'mermaid', source: code, image: null }, next: i + 1 }
+      if (lang.toLowerCase() === 'mermaid') return { node: { kind: 'mermaid', source: code, image: null }, next: i + 1 }
       if (lang.toLowerCase() === 'markmap') return { node: { kind: 'markmap', source: code, image: null }, next: i + 1 }
       const htmlLines = await highlightLines(code, lang, theme)
       return {
@@ -667,19 +716,35 @@ async function readBlock(
       }
     }
     case 'blockquote_open': {
-      const { nodes, next } = await readBlocks(tokens, i + 1, 'blockquote_close', theme, quoteDepth + 1)
+      const ranges: Array<{ start: number; end: number } | null> = []
+      const { nodes, next } = await readBlocks(tokens, i + 1, 'blockquote_close', theme, quoteDepth + 1, ranges)
       // sample 中引用段落的 omk-source 不带 `> ` 前缀；其余块保留层级
       const paragraphs: Inline[] = []
       const children: MdNode[] = []
       const blocks: BlockquoteContent[] = []
-      for (const node of nodes) {
+      let previousEnd: number | null = null
+      for (let index = 0; index < nodes.length; index++) {
+        const node = nodes[index]!
+        const range = ranges[index] ?? null
+        let breakBefore = false
+        if (index > 0 && range && previousEnd !== null) {
+          for (let lineIndex = previousEnd; lineIndex < range.start; lineIndex++) {
+            const raw = state.lines[lineIndex] ?? ''
+            if (stripBlockquoteMarkers(raw, quoteDepth + 1).trim() === '') {
+              breakBefore = true
+              break
+            }
+          }
+        }
+        if (range) previousEnd = range.end
+        const extra = breakBefore ? { breakBefore: true } : {}
         if (node.kind === 'paragraph') {
           const paragraph = { source: node.text, html: node.html }
           paragraphs.push(paragraph)
-          blocks.push({ kind: 'paragraph', paragraph })
+          blocks.push({ kind: 'paragraph', paragraph, ...extra })
         } else {
           children.push(node)
-          blocks.push({ kind: 'node', node })
+          blocks.push({ kind: 'node', node, ...extra })
         }
       }
       return { node: { kind: 'blockquote', paragraphs, children, blocks }, next }
@@ -765,6 +830,22 @@ async function readBlock(
   }
 }
 
+/** 去掉列表项附加块源码中共同的缩进前缀，渲染时由列表层级统一缩进。 */
+function dedentTrailingBlock(node: MdNode): MdNode {
+  if (node.kind !== 'paragraph') return node
+  const lines = node.source.split('\n')
+  const indents = lines
+    .filter((line) => line.trim())
+    .map((line) => /^[ \t]*/.exec(line)![0].length)
+  if (!indents.length) return node
+  const common = Math.min(...indents)
+  if (common === 0) return node
+  return {
+    ...node,
+    source: lines.map((line) => line.slice(Math.min(common, /^[ \t]*/.exec(line)![0].length))).join('\n'),
+  }
+}
+
 async function readList(
   tokens: Token[],
   open: number,
@@ -780,9 +861,19 @@ async function readList(
       i++
       continue
     }
+    const itemMap = tokens[i]!.map
+    const previousLine = itemMap && itemMap[0] > 0 ? (state.lines[itemMap[0] - 1] ?? '') : ''
+    const previousPlain = quoteDepth > 0 ? stripBlockquoteMarkers(previousLine, quoteDepth) : previousLine
+    const itemBreakBefore = !!(itemMap && itemMap[0] > 0 && previousPlain.trim() === '')
     const { nodes, next } = await readBlocks(tokens, i + 1, 'list_item_close', theme, quoteDepth)
     const first = nodes[0]
-    const item: ListItem = { source: '', html: '', ordered, children: [] }
+    const item: ListItem = { source: '', html: '', ordered }
+    if (itemBreakBefore) item.breakBefore = true
+    if (ordered) {
+      const info = tokens[i]!.info
+      const markup = tokens[i]!.markup
+      item.marker = `${info || '1'}${markup || '.'}`
+    }
     // sample 中列表项的 omk-source 不含 `- `、`1. ` 等标记，标记由 one:List 还原
     if (first?.kind === 'paragraph') {
       const task = isTaskItem(first.text)
@@ -792,11 +883,31 @@ async function readList(
       item.html = task ? await renderInline(markdownInline(text), theme) : first.html
       if (task) item.task = { done: task.done }
     }
-    // 同一列表项内可能连续出现多个子列表（如无序列表后紧跟有序列表），全部保留
-    const nestedLists = nodes.filter(
-      (node): node is Extract<MdNode, { kind: 'list' }> => node.kind === 'list',
-    )
-    if (nestedLists.length > 0) item.children = nestedLists.flatMap((list) => list.items)
+    // 首段之后的子列表项和附加块按源码顺序保存，避免段落与子列表交错时顺序丢失
+    const blocks: ListItemBlock[] = []
+    for (const node of nodes) {
+      if (first?.kind === 'paragraph' && node === first) continue
+      if (node.kind === 'list') {
+        for (const subitem of node.items) blocks.push({ kind: 'subitem', item: subitem })
+      } else {
+        blocks.push({ kind: 'node', node: dedentTrailingBlock(node) })
+      }
+    }
+    if (blocks.length > 0) {
+      const paragraphBlocks = blocks.every(
+        (block): block is { kind: 'node'; node: Extract<MdNode, { kind: 'paragraph' }> } =>
+          block.kind === 'node' && block.node.kind === 'paragraph',
+      )
+      if (first?.kind === 'paragraph' && paragraphBlocks) {
+        // 没有子列表时，把后续段落并入列表项正文：OneNote 中仍属于同一个列表项 OE，左缘与列表项文字对齐
+        // 注意：OneNote 会忽略 one:T 里的 <br/> 标签，只把字面换行转换为换行；
+        // 这里用单个换行避免 OneNote 里多出一个空行，而 omk-source 仍保留原 Markdown 的空行结构。
+        item.source = [item.source, ...blocks.map((block) => block.node.source)].join('\n\n')
+        item.html = [item.html, ...blocks.map((block) => block.node.html)].join('\n')
+      } else {
+        item.blocks = blocks
+      }
+    }
     items.push(item)
     i = next
   }
@@ -877,29 +988,6 @@ function applyTocEntries(nodes: MdNode[], entries: TocEntry[]): void {
 // readBlock 通过闭包外的 state 取原始行，保证 source 与输入逐字一致
 const state = { lines: [] as string[] }
 
-/**
- * 脚注定义 `[^1]: 文本` 会被 markdown-it 当成链接引用定义吞掉。
- * 这里只对代码围栏外的脚注定义行首 `[` 做转义，让它作为普通段落保留下来；
- * `state.lines` 仍保存原始行，因此 omk-source 往返不受影响。
- */
-function escapeFootnoteDefinitions(body: string): string {
-  const lines = body.split('\n')
-  let fence: string | null = null
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!
-    const fenceMatch = /^\s{0,3}(`{3,}|~{3,})/.exec(line)
-    if (fenceMatch) {
-      const marker = fenceMatch[1]![0]!
-      if (fence === null) fence = marker
-      else if (fence === marker) fence = null
-      continue
-    }
-    if (fence !== null) continue
-    if (/^\[\^[^\]\n]+\]:/.test(line)) lines[i] = `\\${line}`
-  }
-  return lines.join('\n')
-}
-
 /** Markdown → 节点模型。代码高亮与公式转换是异步的。 */
 export async function markdownToNodes(markdown: string, theme: MarkdownAddInTheme = DEFAULT_THEME): Promise<MdNode[]> {
   const normalized = markdown.replace(/\r\n/g, '\n')
@@ -912,7 +1000,7 @@ export async function markdownToNodes(markdown: string, theme: MarkdownAddInThem
     : normalized
   state.lines = body.split('\n')
   const md = createMarkdownIt()
-  const { nodes } = await readBlocks(md.parse(escapeFootnoteDefinitions(body), {}), 0, '__end__', theme)
+  const { nodes } = await readBlocks(md.parse(body, {}), 0, '__end__', theme)
   if (frontMatter) nodes.unshift({ kind: 'frontmatter', source: frontMatter })
   const headings: Array<{ level: number; text: string }> = []
   collectHeadings(nodes, headings)
@@ -933,8 +1021,31 @@ export function nodesToPreviewHtml(nodes: MdNode[]): string {
   const listHtml = (items: ListItem[], fallbackOrdered: boolean): string => {
     const tag = items[0]?.ordered ?? fallbackOrdered ? 'ol' : 'ul'
     return `<${tag}>${items
-      .map((item) => `<li>${item.task ? `<input type="checkbox" disabled${item.task.done ? ' checked' : ''}/> ` : ''}${mathForPreview(item.html)}${item.children.length ? listHtml(item.children, item.ordered ?? false) : ''}</li>`)
+      .map(
+        (item) =>
+          `<li>${item.task ? `<input type="checkbox" disabled${item.task.done ? ' checked' : ''}/> ` : ''}${mathForPreview(item.html)}${renderItemBlocks(item)}</li>`,
+      )
       .join('')}</${tag}>`
+  }
+  const renderItemBlocks = (item: ListItem): string => {
+    const blocks = item.blocks ?? []
+    let out = ''
+    let index = 0
+    while (index < blocks.length) {
+      const block = blocks[index]!
+      if (block.kind === 'subitem') {
+        const group: ListItem[] = []
+        while (index < blocks.length && blocks[index]!.kind === 'subitem') {
+          group.push((blocks[index] as Extract<ListItemBlock, { kind: 'subitem' }>).item)
+          index++
+        }
+        out += listHtml(group, group[0]?.ordered ?? item.ordered ?? false)
+      } else {
+        out += nodesToPreviewHtml([block.node])
+        index++
+      }
+    }
+    return out
   }
   return nodes
     .map((node) => {

@@ -6,7 +6,7 @@
 import { escapeHtml } from './markdown'
 import { renderMarkmap } from './markmap'
 import { codeFallbackStyle, DEFAULT_THEME } from './theme'
-import type { MdNode, MermaidImage } from './types'
+import type { ListItem, ListItemBlock, MdNode, MermaidImage } from './types'
 
 let initialized = false
 let renderCounter = 0
@@ -135,6 +135,20 @@ export async function renderMermaidNodes(nodes: MdNode[]): Promise<MdNode[]> {
         if (node.image) return node
         const image = await renderMarkmap(node.source)
         return image ? { ...node, image } : markmapFallbackNode(node.source)
+      }
+      if (node.kind === 'list') {
+        const renderItem = async (item: ListItem): Promise<ListItem> => {
+          if (!item.blocks?.length) return item
+          const blocks = await Promise.all(
+            item.blocks.map(async (block): Promise<ListItemBlock> => {
+              if (block.kind === 'subitem') return { kind: 'subitem', item: await renderItem(block.item) }
+              const [rendered] = await renderMermaidNodes([block.node])
+              return { kind: 'node', node: rendered! }
+            }),
+          )
+          return { ...item, blocks }
+        }
+        return { ...node, items: await Promise.all(node.items.map(renderItem)) }
       }
       if (node.kind === 'blockquote') {
         if (node.blocks) {
