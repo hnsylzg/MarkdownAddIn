@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
 import { markdownToNodes, nodesToPreviewHtml } from '../src/core/markdown'
-import { mermaidDisplaySize, mermaidSvgSize, renderMermaidNodes } from '../src/core/mermaid'
+import { ensureSvgNamespaces, mermaidDisplaySize, mermaidSvgSize, renderMermaidNodes } from '../src/core/mermaid'
 import { markmapDisplaySize, renderMarkmap } from '../src/core/markmap'
 import { BASE_THEME, buildPageXml, QS, TOC_LINK_PLACEHOLDER_PREFIX } from '../src/core/xmlBuilder'
 
@@ -884,6 +884,16 @@ assert.deepEqual(
 assert.deepEqual(mermaidDisplaySize(480, 240), { width: 360, height: 180 })
 assert.deepEqual(mermaidDisplaySize(296.5, 222.5), { width: 222.4, height: 166.9 })
 assert.deepEqual(mermaidDisplaySize(1600, 800), { width: 520, height: 260 }, '超宽图表应等比缩到版心宽度')
+// kanban/ticket 图表会输出 xlink:href，但根 svg 可能缺少 xmlns:xlink，导致 SVG 图片加载失败
+assert.equal(
+  ensureSvgNamespaces('<svg width="100%"><a xlink:href="https://example.com"></a></svg>'),
+  '<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="100%"><a xlink:href="https://example.com"></a></svg>',
+  '缺少 xmlns:xlink 的 Mermaid SVG 应补齐命名空间',
+)
+const svgWithoutXlink = '<svg id="m"><g></g></svg>'
+assert.equal(ensureSvgNamespaces(svgWithoutXlink), svgWithoutXlink, '无 xlink 的 SVG 不应改动')
+const svgWithXlink = '<svg xmlns:xlink="http://www.w3.org/1999/xlink"><a xlink:href="x"></a></svg>'
+assert.equal(ensureSvgNamespaces(svgWithXlink), svgWithXlink, '已有 xmlns:xlink 的 SVG 不应重复添加')
 console.log('Mermaid 图表节点: 通过')
 
 // 12.1 Markmap：源码保留在代码块中，渲染后的 PNG Base64 写入 one:Image，可还原为 ```markmap

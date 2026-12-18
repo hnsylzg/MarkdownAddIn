@@ -68,6 +68,19 @@ function utf8ToBase64(text: string): string {
   return btoa(binary)
 }
 
+/**
+ * 浏览器将 SVG 作为图片加载时按严格 XML 解析；Mermaid 的 ticket/链接会输出
+ * `xlink:href`，但部分图表（如 kanban 的 ticketBaseUrl）根节点缺少 `xmlns:xlink`，
+ * 导致图片加载失败、整个图表变成占位图。这里补齐命名空间声明。
+ */
+export function ensureSvgNamespaces(svg: string): string {
+  if (!/\bxlink:/.test(svg)) return svg
+  return svg.replace(/<svg\b[^>]*>/, (open) => {
+    if (/\bxmlns:xlink\s*=/.test(open)) return open
+    return open.replace(/^<svg\b/, '<svg xmlns:xlink="http://www.w3.org/1999/xlink"')
+  })
+}
+
 /** 渲染单个图表；失败时返回 null，让 builder 写入占位图片但仍保留源码。 */
 export async function renderMermaid(source: string): Promise<MermaidImage | null> {
   try {
@@ -83,16 +96,17 @@ export async function renderMermaid(source: string): Promise<MermaidImage | null
       initialized = true
     }
     const { svg } = await mermaid.render(`markdownaddin-mermaid-${Date.now()}-${renderCounter++}`, source)
+    const rasterSvg = ensureSvgNamespaces(svg)
     const natural = mermaidSvgSize(svg)
     const display = mermaidDisplaySize(natural.width, natural.height)
     if (typeof document === 'undefined' || typeof Image === 'undefined') {
-      return { format: 'svg', data: utf8ToBase64(svg), width: display.width, height: display.height }
+      return { format: 'svg', data: utf8ToBase64(rasterSvg), width: display.width, height: display.height }
     }
     const image = new Image()
     await new Promise<void>((resolve, reject) => {
       image.onload = () => resolve()
       image.onerror = () => reject(new Error('Mermaid SVG 加载失败'))
-      image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
+      image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(rasterSvg)}`
     })
     // 位图按 2 倍像素导出保证清晰度，但 OneNote 中的显示尺寸使用 display（point），
     // 两者分离，否则图片会被放大 2 倍且容易超出版心
