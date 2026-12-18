@@ -242,6 +242,14 @@ function mathInlineRule(state: StateInline, silent: boolean): boolean {
   const delimiterLength = display ? 2 : 1
   let pos = start + delimiterLength
   if (pos >= max) return false
+  let firstContentPos = pos
+  while (firstContentPos < max) {
+    const code = state.src.charCodeAt(firstContentPos)
+    if (code !== 0x20 && code !== 0x09) break
+    firstContentPos++
+  }
+  const firstContent = state.src.charCodeAt(firstContentPos)
+  const opensWithDigit = firstContent >= 0x30 && firstContent <= 0x39
   let close = -1
   while (pos < max) {
     const ch = state.src.charCodeAt(pos)
@@ -257,7 +265,14 @@ function mathInlineRule(state: StateInline, silent: boolean): boolean {
         }
       } else if (state.src.charCodeAt(pos + 1) !== 0x24) {
         const next = state.src.charCodeAt(pos + 1)
-        if (!(next >= 0x30 && next <= 0x39)) {
+        const afterNext = state.src.charCodeAt(pos + 2)
+        const nextStartsNumber =
+          (next >= 0x30 && next <= 0x39) ||
+          ((next === 0x2e /* . */ || next === 0x2c /* , */) && afterNext >= 0x30 && afterNext <= 0x39)
+        // 仅对 `$5 ... $10` / `$5 ... $.50` 这类以数字开头的金额写法保留
+        // “结束 $ 后不能紧跟数字（或小数）”的限制；
+        // 正常公式（如 $E=mc^2$5）后面紧邻文字/数字时仍应能识别公式。
+        if (!nextStartsNumber || !opensWithDigit) {
           close = pos
           break
         }

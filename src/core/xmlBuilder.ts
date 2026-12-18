@@ -234,7 +234,11 @@ function meta(name: string, content: string): string {
 }
 
 function textRun(html: string): string {
-  return html ? `<one:T>${cdata(html)}</one:T>` : ''
+  if (!html) return ''
+  // OneNote 会忽略 one:T 中的 <br> / <br/> 标签，只把字面换行转换为换行；
+  // 因此写入前把换行标签统一转换为字面换行（预览 HTML 仍保留 <br/>）。
+  const oneNoteHtml = html.replace(/<br\s*\/?>/gi, '\n')
+  return `<one:T>${cdata(oneNoteHtml)}</one:T>`
 }
 
 function objectAttrs(ids: ObjectIds, omkSource?: string, anchor?: { role: StructureRole; source: string }): string {
@@ -871,8 +875,9 @@ function fontMetaXml(theme: MarkdownAddInTheme): string {
     lang: fontMeta.lang,
     font: fontMeta.font,
   })
-  // 保持现有页面 XML 中 omk-font 的内容转义格式（先写入 &quot;，再由 meta 统一转义）
-  return meta('omk-font', json.replace(/"/g, '&quot;'))
+  // meta() 会对属性做一次 XML 转义，最终 XML 中为 &quot;；解析后的 content 是合法 JSON。
+  // 不能先手动替换成 &quot; 再交给 meta()，否则会二次转义成 &amp;quot;，其他读取该字段的插件会解析失败。
+  return meta('omk-font', json)
 }
 
 function pageStylesXml(theme: MarkdownAddInTheme, frontMatter?: string, cwd?: string): string {
