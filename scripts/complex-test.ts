@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
 import { markdownToNodes, nodesToPreviewHtml } from '../src/core/markdown'
 import { mermaidDisplaySize, mermaidSvgSize } from '../src/core/mermaid'
-import { buildPageXml, QS, TOC_LINK_PLACEHOLDER_PREFIX } from '../src/core/xmlBuilder'
+import { BASE_THEME, buildPageXml, QS, TOC_LINK_PLACEHOLDER_PREFIX } from '../src/core/xmlBuilder'
 
 const TOC_PLACEHOLDER = TOC_LINK_PLACEHOLDER_PREFIX
 import { parseOneNotePage } from '../src/core/xmlParser'
@@ -478,5 +478,56 @@ assert.deepEqual(mermaidDisplaySize(480, 240), { width: 360, height: 180 })
 assert.deepEqual(mermaidDisplaySize(296.5, 222.5), { width: 222.4, height: 166.9 })
 assert.deepEqual(mermaidDisplaySize(1600, 800), { width: 520, height: 260 }, '超宽图表应等比缩到版心宽度')
 console.log('Mermaid 图表节点: 通过')
+
+// 13. 底层最小主题：不依赖当前外置外观，所有组件仍能生成合法 XML 并往返还原
+const baseMd = [
+  '# 标题',
+  '',
+  '正文 **粗体** *斜体* `行内代码` ==高亮== <mark>标签高亮</mark>',
+  '',
+  '- 列表项',
+  '  - 嵌套项',
+  '- [x] 任务',
+  '1. 有序项',
+  '',
+  '> 引用段落',
+  '> > 嵌套引用',
+  '',
+  '```ts',
+  'const value = 1',
+  '```',
+  '',
+  '| A | B |',
+  '| --- | --- |',
+  '| 1 | 2 |',
+  '',
+  '[toc]',
+  '',
+  '行内公式 $x^2$ 与块级公式：',
+  '',
+  '$$ a+b $$',
+  '',
+  '---',
+  '',
+  '![图片](assets/a.png)',
+].join('\n')
+const baseNodes = await markdownToNodes(baseMd, BASE_THEME)
+const baseXml = buildPageXml(baseNodes, { pageId, name: 'base-test', theme: BASE_THEME })
+const baseParsed = parseOneNotePage(baseXml, parse)
+assert.equal(baseParsed.warnings.length, 0, `底层主题出现解析提醒：${baseParsed.warnings.join('；')}`)
+assert.equal(baseParsed.markdown, baseMd, '底层主题 Markdown 往返结果不一致')
+assert.ok(baseXml.includes('name="omk-theme" content="base"'), '底层主题应写入 omk-theme=base')
+assert.ok(!baseXml.includes('#0D1117') && !baseXml.includes('#E2F5FE') && !baseXml.includes('#C9D1D9'), '底层主题不应包含当前外观的定制颜色')
+assert.ok(!baseXml.includes('Microsoft YaHei'), '底层主题不应包含当前外观的定制字体')
+assert.ok(!baseXml.includes('style=""'), '底层主题不应输出空 style 属性')
+assert.ok(baseXml.includes('name="PageTitle" fontColor="automatic" highlightColor="automatic" font="Calibri Light" fontSize="20.0"'), '底层 PageTitle 应使用 OneNote 默认值')
+assert.ok(baseXml.includes('name="p" fontColor="automatic" highlightColor="automatic" font="Calibri" fontSize="11.0" spaceBefore="0.0" spaceAfter="0.0"'), '底层 p 应使用 OneNote 默认段距 0')
+assert.ok(baseXml.includes('name="h1" fontColor="#1E4E79" highlightColor="automatic" font="Calibri" fontSize="16.0"'), '底层 h1 应使用 OneNote 内置默认值')
+assert.ok(baseXml.includes('name="h4" fontColor="#5B9BD5" highlightColor="automatic" font="Calibri" fontSize="12.0" italic="true"'), '底层 h4 应使用 OneNote 内置默认值')
+assert.ok(baseXml.includes('<one:TagDef '), '底层主题仍需保留任务标记定义')
+assert.ok(baseXml.includes('<one:List>') && baseXml.includes('<one:Tag '), '底层主题仍需保留列表与任务结构')
+assert.ok(baseXml.includes('[if mathML]'), '底层主题仍需保留公式 MathML 结构')
+assert.ok(baseXml.includes(TOC_PLACEHOLDER), '底层主题仍需保留目录链接占位')
+console.log('底层主题最小外观: 通过')
 
 console.log('全部复杂用例通过')

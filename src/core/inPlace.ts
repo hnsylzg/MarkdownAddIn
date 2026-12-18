@@ -10,6 +10,7 @@
  */
 import { markdownToNodes } from './markdown'
 import { renderMermaidNodes } from './mermaid'
+import { bodyStyle } from './theme'
 import {
   buildOutlineChildrenXml,
   buildPageXml,
@@ -275,7 +276,7 @@ function sourceLines(source: string): string[] {
   return source.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
 }
 
-const SOURCE_STYLE = DEFAULT_THEME.bodyStyle.replace(/\s*\n\s*/g, ' ')
+const SOURCE_STYLE = bodyStyle(DEFAULT_THEME).replace(/\s*\n\s*/g, ' ')
 
 /**
  * OneNote 读回页面时会压缩并重排 `QuickStyleDef` 的索引（例如只剩 PageTitle + h1 时 h1 就是 index=1）。

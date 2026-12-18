@@ -1,31 +1,20 @@
 import type { Inline, ListItem, MdNode, MermaidImage, TocEntry } from './types'
 import { ONE_NAMESPACE } from './types'
 import { sourcesFromNodes, structureAnchor, type StructureRole } from './objectSync'
+import {
+  BASE_THEME,
+  bodyStyle,
+  DEFAULT_THEME,
+  findQuickStyle,
+  headingStyle,
+  resolveTheme,
+  type MarkdownAddInTheme,
+} from './theme'
 
-/**
- * MarkdownAddIn 主题中与 sample-page.xml 对应的数值。
- * 这些值来自 default 主题的一份样本；更换主题时只需替换这里。
- */
-export interface MarkdownAddInTheme {
-  fontFamily: string
-  /** 正文行高与字号，写入 `one:OE/@style`。 */
-  bodyStyle: string
-  headingSizes: Record<number, string>
-  codeBackground: string
-  quoteBackground: string
-  codeTextColor: string
-}
+export { BASE_THEME, DEFAULT_THEME, resolveTheme }
+export type { MarkdownAddInTheme }
 
-export const DEFAULT_THEME: MarkdownAddInTheme = {
-  fontFamily: "'Microsoft YaHei'",
-  bodyStyle: "line-height:16pt;font-family:'Microsoft YaHei';\nfont-size:11.0pt",
-  headingSizes: { 1: '22.0pt', 2: '19.25pt', 3: '16.5pt', 4: '14.0pt', 5: '12.0pt', 6: '11.0pt' },
-  codeBackground: '#0D1117',
-  quoteBackground: '#E2F5FE',
-  codeTextColor: '#C9D1D9',
-}
-
-/** `one:QuickStyleDef/@index`，与下方 QUICK_STYLE_DEFS 的顺序一一对应。 */
+/** `one:QuickStyleDef/@index`，与主题 quickStyles 的顺序一一对应。 */
 export const QS = {
   title: 0,
   p: 1,
@@ -40,6 +29,10 @@ export const QS = {
   oddRow: 10,
   evenRow: 11,
   math: 12,
+  h3: 13,
+  h4: 14,
+  h5: 15,
+  h6: 16,
 } as const
 
 export interface BuildOptions {
@@ -53,55 +46,71 @@ export interface BuildOptions {
   objectIds?: ObjectIdSource
 }
 
-/** 页面级样式表：MarkdownAddIn 把主题里解析出的 CSS 规则存成这些 `one:Meta`。 */
-const PAGE_STYLE_META: Array<[string, string]> = [
-  ['[omk-style-inline].omk .math-inline', 'color:automatic;font-size:11pt;background:none'],
-  ['[omk-style-table].omk pre', 'block-background:#0d1117;spaceBetween:16.5;spaceAfter:8.8;spaceBefore:8.8'],
-  ['[omk-style-table].omk blockquote > blockquote', 'block-background:#e2f5fe;spaceBetween:16.5;spaceAfter:8.8;spaceBefore:5.5'],
-  ['[omk-style-table].omk blockquote', 'block-background:#e2f5fe;spaceBetween:16.5;spaceAfter:8.8;spaceBefore:8.8'],
-  ['[omk-style-table].omk .toc', 'block-background:none'],
-  ['[omk-style-inline].omk ol', 'fontSize:11;fontColor:automatic;font:Calibri'],
-  ['[omk-style-inline].omk ul', 'fontSize:11;fontColor:automatic'],
-  ['[omk-style-inline].omk a', ''],
-  ['[omk-style-inline].omk code[before][after]', "font-family:'Consolas';color:#c7254e;font-size:9.9pt;background:#f9f2f4"],
-  ['[omk-style-inline].omk em', 'font-style:italic'],
-  ['[omk-style-inline].omk strong', 'font-weight:bold'],
-]
-
-const QUICK_STYLE_DEFS: Array<[string, string, string, string, string, boolean?]> = [
-  ['PageTitle', 'automatic', 'Calibri', '20.0', '0.0'],
-  ['p', 'automatic', 'Calibri', '11.0', '0.200000002980232'],
-  ['h1', 'automatic', 'Calibri', '22.0', '0.400000005960464', true],
-  ['h2', 'automatic', 'Calibri', '19.0', '0.400000005960464', true],
-  ['ul > p', 'automatic', 'Calibri', '11.0', '0.200000002980232'],
-  ['ol > p', 'automatic', 'Calibri', '11.0', '0.200000002980232'],
-  ['ul > .task-list-item > p', 'automatic', 'Calibri', '11.0', '0.217391297221184'],
-  ['blockquote > p', 'automatic', 'Calibri', '11.0', '0.200000002980232'],
-  ['pre > span', '#C9D1D9', 'Consolas', '11.0', '0.0'],
-  ['thead > p', 'automatic', 'Calibri', '11.0', '0.200000002980232', true],
-  ['tr:nth-child(odd) > p', 'automatic', 'Calibri', '11.0', '0.200000002980232'],
-  ['tr:nth-child(even) > p', 'automatic', 'Calibri', '11.0', '0.200000002980232'],
-  ['.math-block', 'automatic', 'Calibri', '11.0', '0.319999992847443'],
-]
+/** 页面级样式表：由主题生成 MarkdownAddIn 的 `one:Meta` CSS 规则。 */
+function pageStyleMeta(theme: MarkdownAddInTheme): Array<[string, string]> {
+  if (!theme.page.emitStyleMeta) return []
+  const pQuick = findQuickStyle(theme, 'p')
+  const olQuick = findQuickStyle(theme, 'ol > p')
+  const ulQuick = findQuickStyle(theme, 'ul > p')
+  const pageFontSize = pQuick ? pQuick.fontSize.replace(/\.0$/, '') : ''
+  const olFontSize = olQuick ? olQuick.fontSize.replace(/\.0$/, '') : ''
+  const ulFontSize = ulQuick ? ulQuick.fontSize.replace(/\.0$/, '') : ''
+  const lowerColor = (value: string) => value.toLowerCase()
+  const codeBackground = lowerColor(theme.color.codeBackground)
+  const quoteBackground = lowerColor(theme.color.quoteBackground)
+  const inlineCodeParts: string[] = []
+  if (theme.font.codeFamily) inlineCodeParts.push(`font-family:'${theme.font.codeFamily}'`)
+  if (theme.color.inlineCodeText) inlineCodeParts.push(`color:${lowerColor(theme.color.inlineCodeText)}`)
+  if (theme.font.inlineCodeSize) inlineCodeParts.push(`font-size:${theme.font.inlineCodeSize}`)
+  if (theme.color.inlineCodeBackground) inlineCodeParts.push(`background:${lowerColor(theme.color.inlineCodeBackground)}`)
+  return [
+    ['[omk-style-inline].omk .math-inline', `color:${theme.color.text};font-size:${pageFontSize}pt;background:none`],
+    [
+      '[omk-style-table].omk pre',
+      `block-background:${codeBackground};spaceBetween:${theme.layout.code.pageMeta.spaceBetween};spaceAfter:${theme.layout.code.pageMeta.spaceAfter};spaceBefore:${theme.layout.code.pageMeta.spaceBefore}`,
+    ],
+    [
+      '[omk-style-table].omk blockquote > blockquote',
+      `block-background:${quoteBackground};spaceBetween:${theme.layout.quote.pageMeta.spaceBetween};spaceAfter:${theme.layout.quote.pageMeta.spaceAfter};spaceBefore:${theme.layout.quote.pageMeta.nestedSpaceBefore}`,
+    ],
+    [
+      '[omk-style-table].omk blockquote',
+      `block-background:${quoteBackground};spaceBetween:${theme.layout.quote.pageMeta.spaceBetween};spaceAfter:${theme.layout.quote.pageMeta.spaceAfter};spaceBefore:${theme.layout.quote.pageMeta.spaceBefore}`,
+    ],
+    ['[omk-style-table].omk .toc', `block-background:${theme.layout.toc.pageMetaBackground}`],
+    [
+      '[omk-style-inline].omk ol',
+      `fontSize:${olFontSize};fontColor:${olQuick?.fontColor ?? theme.color.text};font:${olQuick?.font ?? ''}`,
+    ],
+    ['[omk-style-inline].omk ul', `fontSize:${ulFontSize};fontColor:${ulQuick?.fontColor ?? theme.color.text}`],
+    ['[omk-style-inline].omk a', theme.page.linkStyle],
+    ['[omk-style-inline].omk code[before][after]', inlineCodeParts.join(';')],
+    ['[omk-style-inline].omk em', theme.inline.em],
+    ['[omk-style-inline].omk strong', theme.inline.strong],
+  ]
+}
 
 /** 按规范索引（QS.*）排列的快速样式名；写入已存在页面时需按名称解析页面实际索引。 */
-export const QUICK_STYLE_NAMES: readonly string[] = QUICK_STYLE_DEFS.map(([name]) => name)
+export const QUICK_STYLE_NAMES: readonly string[] = DEFAULT_THEME.quickStyles.map((style) => style.name)
 
 /** 规范索引对应快速样式的属性（不含 index），用于给已存在页面补回缺失的样式定义。 */
-export function quickStyleDefAttributes(canonicalIndex: number): Record<string, string> | null {
-  const entry = QUICK_STYLE_DEFS[canonicalIndex]
+export function quickStyleDefAttributes(
+  canonicalIndex: number,
+  theme: MarkdownAddInTheme = DEFAULT_THEME,
+): Record<string, string> | null {
+  const entry = theme.quickStyles[canonicalIndex]
   if (!entry) return null
-  const [name, fontColor, font, fontSize, spacing, bold] = entry
   const attributes: Record<string, string> = {
-    name,
-    fontColor,
-    highlightColor: 'automatic',
-    font,
-    fontSize,
-    spaceBefore: spacing,
-    spaceAfter: spacing,
+    name: entry.name,
+    fontColor: entry.fontColor,
+    highlightColor: entry.highlightColor,
+    font: entry.font,
+    fontSize: entry.fontSize,
+    spaceBefore: entry.spaceBefore,
+    spaceAfter: entry.spaceAfter,
   }
-  if (bold) attributes.bold = 'true'
+  if (entry.bold) attributes.bold = 'true'
+  if (entry.italic) attributes.italic = 'true'
   return attributes
 }
 
@@ -115,6 +124,11 @@ export function escapeXmlAttribute(value: string): string {
     .replace(/\r/g, '&#xD;')
     .replace(/\n/g, '&#xA;')
     .replace(/\t/g, '&#x9;')
+}
+
+/** 值非空时输出 ` name="value"`，供底层主题省略未定制属性。 */
+function xmlAttr(name: string, value: string): string {
+  return value ? ` ${name}="${escapeXmlAttribute(value)}"` : ''
 }
 
 /** `<one:T>` 的内容放在 CDATA 里；内容中的 `]]>` 需要拆成两段。 */
@@ -205,6 +219,7 @@ function oeChildrenXml(children?: () => string): string {
 
 function simpleObject(
   ids: ObjectIds,
+  theme: MarkdownAddInTheme,
   quickStyle: number,
   attributes: string,
   inner: string,
@@ -214,7 +229,11 @@ function simpleObject(
 ): string {
   // 先分配宿主 OE 的 objectID，再延迟生成子节点，保持与文档顺序一致
   const own = objectAttrs(ids, omkSource)
-  return `<one:OE${own} alignment="${alignment}" spaceBefore="5.5" spaceAfter="5.5" spaceBetween="16.0" quickStyleIndex="${quickStyle}"${attributes}>${inner}${oeChildrenXml(children)}</one:OE>`
+  const spacing =
+    xmlAttr('spaceBefore', theme.layout.oe.spaceBefore) +
+    xmlAttr('spaceAfter', theme.layout.oe.spaceAfter) +
+    xmlAttr('spaceBetween', theme.layout.oe.spaceBetween)
+  return `<one:OE${own} alignment="${alignment}"${spacing} quickStyleIndex="${quickStyle}"${attributes}>${inner}${oeChildrenXml(children)}</one:OE>`
 }
 
 function textContent(source: string, html: string): string {
@@ -253,6 +272,7 @@ function imageXml(image: MermaidImage | null, ids: ObjectIds, source: string): s
  */
 function singleCellTable(
   ids: ObjectIds,
+  theme: MarkdownAddInTheme,
   shadingColor: string,
   layoutAfter: string,
   source: string,
@@ -262,22 +282,16 @@ function singleCellTable(
   const table = objectAttrs(ids, undefined, { role: 'Table', source })
   const row = objectAttrs(ids, undefined, { role: 'Row', source })
   const cell = objectAttrs(ids, undefined, { role: 'Cell', source })
+  const meetingContentType = layoutAfter ? ` meetingContentType="${escapeXmlAttribute(layoutAfter.replace(/\.0$/, ''))}"` : ''
+  const shading = shadingColor ? ` shadingColor="${escapeXmlAttribute(shadingColor)}"` : ''
+  const listSpacing = xmlAttr('listSpacing', theme.layout.list.nested.listSpacing)
   return (
     `<one:Table${table} bordersVisible="${bordersVisible ? 'true' : 'false'}" hasHeaderRow="false">` +
-    `<one:Columns><one:Column index="0" width="534.0" isLocked="true"/></one:Columns>` +
-    `<one:Row${row} meetingContentType="${layoutAfter.replace(/\.0$/, '')}"><one:Cell${cell} shadingColor="${shadingColor}">` +
-    `<one:OEChildren><one:ChildOELayout spaceAfter="${layoutAfter}" listSpacing="5.0"/>${children()}</one:OEChildren>` +
+    `<one:Columns><one:Column index="0"${xmlAttr('width', theme.layout.columns.singleCell)} isLocked="true"/></one:Columns>` +
+    `<one:Row${row}${meetingContentType}><one:Cell${cell}${shading}>` +
+    `<one:OEChildren><one:ChildOELayout${xmlAttr('spaceAfter', layoutAfter)}${listSpacing}/>${children()}</one:OEChildren>` +
     `</one:Cell></one:Row></one:Table>`
   )
-}
-
-const HEADING_SPACING: Record<number, { before: string; between: string }> = {
-  1: { before: '17.60000038146973', between: '22.0' },
-  2: { before: '15.39999961853027', between: '19.0' },
-  3: { before: '12.100000381469727', between: '16.5' },
-  4: { before: '10.399999618530273', between: '14.0' },
-  5: { before: '8.800000190734863', between: '12.0' },
-  6: { before: '8.800000190734863', between: '11.0' },
 }
 
 function headingXml(
@@ -289,17 +303,37 @@ function headingXml(
 ): string {
   const theme = opts.theme ?? DEFAULT_THEME
   const level = Math.min(6, Math.max(1, node.level))
-  const size = theme.headingSizes[level] ?? theme.headingSizes[6] ?? '11.0pt'
-  // OneNote 的快速样式只内置了 h1/h2；h3-h6 沿用正文快速样式，用内联样式区分字号并加粗
-  const quickStyle = level === 1 ? QS.h1 : level === 2 ? QS.h2 : QS.p
-  const attributes = ` style="${escapeXmlAttribute(`font-family:${theme.fontFamily};\nfont-size:${size}`)}"`
-  const spacing = HEADING_SPACING[level] ?? HEADING_SPACING[6]
-  const html = `<span style='font-weight:bold'>${node.html}</span>`
+  const nativeHeading = theme.headingMode === 'native'
+  // native 模式使用 OneNote 内置 Heading 1–6 的 QuickStyleDef；quick-style 模式沿用项目原外观（h1/h2 + 内联样式）
+  const quickStyle = nativeHeading
+    ? level === 1
+      ? QS.h1
+      : level === 2
+        ? QS.h2
+        : level === 3
+          ? QS.h3
+          : level === 4
+            ? QS.h4
+            : level === 5
+              ? QS.h5
+              : QS.h6
+    : level === 1
+      ? QS.h1
+      : level === 2
+        ? QS.h2
+        : QS.p
+  const inlineStyle = nativeHeading ? '' : headingStyle(theme, level)
+  const attributes = inlineStyle ? ` style="${escapeXmlAttribute(inlineStyle)}"` : ''
+  const spacing = theme.layout.heading[level] ?? theme.layout.heading[6]
+  const spacingAttrs = spacing
+    ? xmlAttr('spaceBefore', spacing.before) + xmlAttr('spaceAfter', spacing.before) + xmlAttr('spaceBetween', spacing.between)
+    : ''
+  const html = nativeHeading ? node.html : `<span style='${theme.inline.heading}'>${node.html}</span>`
   const own = objectAttrs(ids, node.source)
   const childContent = (node.children.length ? nodesXml(node.children, opts, ids, quoteDepth) : '') + (extraChildren?.() ?? '')
   const children = childContent ? `<one:OEChildren>${childContent}</one:OEChildren>` : ''
   return (
-    `<one:OE${own} alignment="left" spaceBefore="${spacing.before}" spaceAfter="${spacing.before}" spaceBetween="${spacing.between}" quickStyleIndex="${quickStyle}"${attributes}>` +
+    `<one:OE${own} alignment="left"${spacingAttrs} quickStyleIndex="${quickStyle}"${attributes}>` +
     meta('omk-source', node.source) +
     meta('omk-type', `heading-h${level}`) +
     textRun(html) +
@@ -310,26 +344,37 @@ function headingXml(
 
 function listItemXml(opts: BuildOptions, ids: ObjectIds, item: ListItem, ordered: boolean): string {
   const theme = opts.theme ?? DEFAULT_THEME
-  const style = ` style="${escapeXmlAttribute(theme.bodyStyle)}"`
+  const bodyStyleValue = bodyStyle(theme)
+  const style = bodyStyleValue ? ` style="${escapeXmlAttribute(bodyStyleValue)}"` : ''
   const isTask = item.task !== undefined
+  const markerSize = theme.font.listMarkerSize
+  const markerFont = theme.font.listMarkerFont
+  const orderedLayout = theme.layout.list.ordered
   // sample 中的元素顺序：任务项为 Tag, Meta, T；普通列表项为 Meta, List, T
   // 任务项保留 one:Tag；若任务位于有序列表则额外写 one:List/Number，便于还原标记类型
   const tag = isTask
     ? `<one:Tag index="0" completed="${item.task?.done ?? false}" disabled="false" creationDate="${new Date().toISOString()}"/>`
     : ''
   const list = ordered
-    ? '<one:List><one:Number numberSequence="0" numberFormat="##." fontSize="11.0" font="Calibri" text="1."/></one:List>'
+    ? `<one:List><one:Number numberSequence="${escapeXmlAttribute(orderedLayout.numberSequence)}" numberFormat="${escapeXmlAttribute(orderedLayout.numberFormat)}" fontSize="${escapeXmlAttribute(markerSize)}" font="${escapeXmlAttribute(markerFont)}" text="${escapeXmlAttribute(orderedLayout.text)}"/></one:List>`
     : isTask
       ? ''
-      : '<one:List><one:Bullet bullet="2" fontSize="11.0"/></one:List>'
+      : `<one:List><one:Bullet bullet="${escapeXmlAttribute(theme.layout.list.bullet)}" fontSize="${escapeXmlAttribute(markerSize)}"/></one:List>`
   const metaXml = meta('omk-source', item.source)
   const own = objectAttrs(ids, item.source)
+  const nestedLayout =
+    xmlAttr('listSpacing', theme.layout.list.nested.listSpacing) +
+    xmlAttr('listAlignment', theme.layout.list.nested.listAlignment)
   const children = item.children.length
-    ? `<one:OEChildren><one:ChildOELayout listSpacing="5.0" listAlignment="left"/>${item.children.map((child) => listItemXml(opts, ids, child, child.ordered ?? ordered)).join('')}</one:OEChildren>`
+    ? `<one:OEChildren><one:ChildOELayout${nestedLayout}/>${item.children.map((child) => listItemXml(opts, ids, child, child.ordered ?? ordered)).join('')}</one:OEChildren>`
     : ''
+  const spacing =
+    xmlAttr('spaceBefore', theme.layout.oe.spaceBefore) +
+    xmlAttr('spaceAfter', theme.layout.oe.spaceAfter) +
+    xmlAttr('spaceBetween', theme.layout.oe.spaceBetween)
   // 顺序必须是 Meta 先于 List/T：OneNote 2013 schema 不接受 List 之后的 Meta。
   const inner = isTask ? tag + metaXml + list + textRun(item.html) : metaXml + list + textRun(item.html)
-  return `<one:OE${own} alignment="left" spaceBefore="5.5" spaceAfter="5.5" spaceBetween="16.0" quickStyleIndex="${isTask ? QS.task : ordered ? QS.ol : QS.ul}"${style}>${inner + children}</one:OE>`
+  return `<one:OE${own} alignment="left"${spacing} quickStyleIndex="${isTask ? QS.task : ordered ? QS.ol : QS.ul}"${style}>${inner + children}</one:OE>`
 }
 
 /** 结构块锚点：块内第一个 omk-source；引用块没有段落时取子块的第一个源码。 */
@@ -350,23 +395,38 @@ function isListSequenceItem(item: SequenceItem): item is { kind: 'node'; node: L
   return item.kind === 'node' && item.node.kind === 'list'
 }
 
-function quoteParagraphXml(ids: ObjectIds, paragraph: Inline, children?: () => string): string {
-  return simpleObject(ids, QS.quote, '', textContent(paragraph.source, paragraph.html), paragraph.source, children)
+function quoteParagraphXml(ids: ObjectIds, theme: MarkdownAddInTheme, paragraph: Inline, children?: () => string): string {
+  return simpleObject(ids, theme, QS.quote, '', textContent(paragraph.source, paragraph.html), paragraph.source, children)
 }
 
-function tocEntriesXml(entries: TocEntry[], ids: ObjectIds, counter: { value: number }): string {
+function tocEntriesXml(
+  entries: TocEntry[],
+  ids: ObjectIds,
+  counter: { value: number },
+  theme: MarkdownAddInTheme,
+): string {
+  const nestedLayout =
+    xmlAttr('listSpacing', theme.layout.list.nested.listSpacing) +
+    xmlAttr('listAlignment', theme.layout.list.nested.listAlignment)
+  const spacingAttrs =
+    xmlAttr('spaceBefore', theme.layout.toc.entrySpacing.spaceBefore) +
+    xmlAttr('spaceAfter', theme.layout.toc.entrySpacing.spaceAfter) +
+    xmlAttr('spaceBetween', theme.layout.toc.entrySpacing.spaceBetween)
+  const tocFont = theme.font.tocFamily
   return entries
     .map((entry) => {
       const index = counter.value++
       const placeholder = `${TOC_LINK_PLACEHOLDER_PREFIX}${index}`
       const source = `[${entry.text}](${placeholder})`
       const own = objectAttrs(ids, source)
-      const linkHtml = `<a href="${placeholder}"><span style='font-family:"Microsoft YaHei"' lang=x-none>${escapeHtmlText(entry.text)}</span></a>`
+      const linkHtml = tocFont
+        ? `<a href="${placeholder}"><span style='font-family:${tocFont}' lang=x-none>${escapeHtmlText(entry.text)}</span></a>`
+        : `<a href="${placeholder}">${escapeHtmlText(entry.text)}</a>`
       const children = entry.children.length
-        ? `<one:OEChildren><one:ChildOELayout listSpacing="5.0" listAlignment="left"/>${tocEntriesXml(entry.children, ids, counter)}</one:OEChildren>`
+        ? `<one:OEChildren><one:ChildOELayout${nestedLayout}/>${tocEntriesXml(entry.children, ids, counter, theme)}</one:OEChildren>`
         : ''
       return (
-        `<one:OE${own} alignment="left" spaceBefore="7.200000286102295" spaceAfter="2.0" spaceBetween="16.0" quickStyleIndex="${QS.ul}">` +
+        `<one:OE${own} alignment="left"${spacingAttrs} quickStyleIndex="${QS.ul}">` +
         meta('omk-source', source) +
         textRun(linkHtml) +
         children +
@@ -376,18 +436,22 @@ function tocEntriesXml(entries: TocEntry[], ids: ObjectIds, counter: { value: nu
     .join('')
 }
 
-function tocXml(node: Extract<MdNode, { kind: 'toc' }>, ids: ObjectIds): string {
+function tocXml(node: Extract<MdNode, { kind: 'toc' }>, ids: ObjectIds, theme: MarkdownAddInTheme): string {
   const source = node.source || '[toc]'
   const own = objectAttrs(ids, source)
   const table = objectAttrs(ids, undefined, { role: 'Table', source })
   const row = objectAttrs(ids, undefined, { role: 'Row', source })
   const cell = objectAttrs(ids, undefined, { role: 'Cell', source })
-  const entries = tocEntriesXml(node.entries, ids, { value: 0 })
+  const entries = tocEntriesXml(node.entries, ids, { value: 0 }, theme)
+  const rowType = xmlAttr('meetingContentType', theme.layout.toc.meetingContentType)
+  const tocLayout =
+    xmlAttr('spaceAfter', theme.layout.toc.tableLayoutAfter) +
+    xmlAttr('listSpacing', theme.layout.list.nested.listSpacing)
   return (
     `<one:OE${own} alignment="left">${meta('omk-source', source)}${meta('omk-type', 'toc')}` +
     `<one:Table${table} bordersVisible="false" hasHeaderRow="false">` +
-    `<one:Columns><one:Column index="0" width="529.0" isLocked="true"/></one:Columns>` +
-    `<one:Row${row} meetingContentType="13"><one:Cell${cell}><one:OEChildren><one:ChildOELayout spaceAfter="13.0" listSpacing="5.0"/>${entries}</one:OEChildren></one:Cell></one:Row>` +
+    `<one:Columns><one:Column index="0"${xmlAttr('width', theme.layout.columns.toc)} isLocked="true"/></one:Columns>` +
+    `<one:Row${row}${rowType}><one:Cell${cell}><one:OEChildren><one:ChildOELayout${tocLayout}/>${entries}</one:OEChildren></one:Cell></one:Row>` +
     `</one:Table></one:OE>`
   )
 }
@@ -402,31 +466,42 @@ function nodeXml(
   const theme = opts.theme ?? DEFAULT_THEME
   switch (node.kind) {
     case 'paragraph':
-      return simpleObject(ids, QS.p, '', textContent(node.source, node.html), node.source, extraChildren, node.align ?? 'left')
+      return simpleObject(ids, theme, QS.p, '', textContent(node.source, node.html), node.source, extraChildren, node.align ?? 'left')
     case 'heading':
       return headingXml(opts, ids, node, extraChildren, quoteDepth)
     case 'code': {
       const source = anchorSource(node)
       const own = objectAttrs(ids, undefined, { role: 'code', source })
-      const table = singleCellTable(ids, theme.codeBackground, '1280.0', source, () =>
+      const lineSpacing = xmlAttr('spaceBetween', theme.layout.code.lineSpacing)
+      const emptyLine = theme.color.codeTextColor ? `<span style="color:${theme.color.codeTextColor}"></span>` : ''
+      const table = singleCellTable(ids, theme, theme.color.codeBackground, theme.layout.code.tableLayoutAfter, source, () =>
         node.lines
-          .map((line) => `<one:OE${objectAttrs(ids, line.source)} alignment="left" spaceBetween="14.0" quickStyleIndex="${QS.code}">${textContent(line.source, line.html || `<span style="color:${theme.codeTextColor}"></span>`)}</one:OE>`)
+          .map(
+            (line) =>
+              `<one:OE${objectAttrs(ids, line.source)} alignment="left"${lineSpacing} quickStyleIndex="${QS.code}">${textContent(line.source, line.html || emptyLine)}</one:OE>`,
+          )
           .join(''),
       )
-      return `<one:OE${own} alignment="left" spaceBefore="8.8" spaceAfter="8.8">${meta('omk-type', `code-${node.lang}`)}${table}${oeChildrenXml(extraChildren)}</one:OE>`
+      const blockSpacing =
+        xmlAttr('spaceBefore', theme.layout.code.blockSpacing.spaceBefore) +
+        xmlAttr('spaceAfter', theme.layout.code.blockSpacing.spaceAfter)
+      return `<one:OE${own} alignment="left"${blockSpacing}>${meta('omk-type', `code-${node.lang}`)}${table}${oeChildrenXml(extraChildren)}</one:OE>`
     }
     case 'toc':
-      return tocXml(node, ids)
+      return tocXml(node, ids, theme)
     case 'frontmatter':
       return ''
     case 'hr': {
       const own = objectAttrs(ids, node.source)
       const image = objectAttrs(ids, undefined, { role: 'Image', source: node.source })
+      const spacing =
+        xmlAttr('spaceBefore', theme.layout.hr.spacing.spaceBefore) +
+        xmlAttr('spaceAfter', theme.layout.hr.spacing.spaceAfter)
       return (
-        `<one:OE${own} alignment="center" spaceBefore="22.0" spaceAfter="22.0">` +
+        `<one:OE${own} alignment="center"${spacing}>` +
         meta('omk-type', 'hr') +
         meta('omk-source', node.source) +
-        `<one:Image${image}><one:Size width="534.0" height="0.800000011920929" isSetByUser="true"/><one:Data>${HR_LINE_PNG}</one:Data></one:Image>` +
+        `<one:Image${image}><one:Size width="${escapeXmlAttribute(theme.layout.hr.width)}" height="${escapeXmlAttribute(theme.layout.hr.height)}" isSetByUser="true"/><one:Data>${HR_LINE_PNG}</one:Data></one:Image>` +
         '</one:OE>'
       )
     }
@@ -435,10 +510,12 @@ function nodeXml(
       const own = objectAttrs(ids, undefined, { role: 'blockquote', source })
       // 嵌套引用（引用块内的引用块）：外层 OE 段前 5.5，表格边框可见，与 OneMark 导出对齐
       const nested = quoteDepth > 0
+      const quote = theme.layout.quote
       const table = singleCellTable(
         ids,
-        theme.quoteBackground,
-        '12.0',
+        theme,
+        theme.color.quoteBackground,
+        quote.tableLayoutAfter,
         source,
         () => {
           const items: SequenceItem[] = [
@@ -447,17 +524,22 @@ function nodeXml(
           ]
           return renderSequence(items, opts, ids, quoteDepth + 1)
         },
-        nested,
+        nested ? quote.nestedBordersVisible : quote.bordersVisible,
       )
-      const spaceBefore = nested ? '5.5' : '8.8'
-      return `<one:OE${own} alignment="left" spaceBefore="${spaceBefore}" spaceAfter="8.8">${meta('omk-type', 'blockquote')}${table}${oeChildrenXml(extraChildren)}</one:OE>`
+      const spaceBefore = nested ? quote.blockSpacing.spaceBeforeNested : quote.blockSpacing.spaceBefore
+      const spacing = xmlAttr('spaceBefore', spaceBefore) + xmlAttr('spaceAfter', quote.blockSpacing.spaceAfter)
+      return `<one:OE${own} alignment="left"${spacing}>${meta('omk-type', 'blockquote')}${table}${oeChildrenXml(extraChildren)}</one:OE>`
     }
     case 'table': {
       const columns = Math.max(1, ...node.rows.map((row) => row.length))
-      const colXml = Array.from({ length: columns }, (_, index) => `<one:Column index="${index}" width="120.0"/>`).join('')
+      const colXml = Array.from(
+        { length: columns },
+        (_, index) => `<one:Column index="${index}"${xmlAttr('width', theme.layout.columns.table)}/>`,
+      ).join('')
       const source = anchorSource(node)
       const own = objectAttrs(ids, undefined, { role: 'table', source })
       const tableAttrs = objectAttrs(ids, undefined, { role: 'Table', source })
+      const bodyStyleValue = bodyStyle(theme)
       const rows = node.rows
         .map((row, rowIndex) => {
           const rowSource = row[0]?.source ?? ''
@@ -465,22 +547,29 @@ function nodeXml(
           const cells = row
             .map((cell) => {
               const cellAttrs = objectAttrs(ids, undefined, { role: 'Cell', source: cell.source })
-              const bodyStyle = rowIndex === 0 ? '' : ` style="${escapeXmlAttribute(theme.bodyStyle)}"`
+              const bodyStyleAttr = rowIndex === 0 || !bodyStyleValue ? '' : ` style="${escapeXmlAttribute(bodyStyleValue)}"`
               const quickStyle = rowIndex === 0 ? QS.thead : rowIndex % 2 === 1 ? QS.oddRow : QS.evenRow
-              const content = simpleObject(ids, quickStyle, bodyStyle, textContent(cell.source, cell.html), cell.source)
+              const content = simpleObject(ids, theme, quickStyle, bodyStyleAttr, textContent(cell.source, cell.html), cell.source)
               return `<one:Cell${cellAttrs}><one:OEChildren>${content}</one:OEChildren></one:Cell>`
             })
             .join('')
           return `<one:Row${rowAttrs}>${cells}</one:Row>`
         })
         .join('')
-      return `<one:OE${own} alignment="left" spaceBefore="8.8" spaceAfter="8.8"><one:Table${tableAttrs} bordersVisible="true" hasHeaderRow="false"><one:Columns>${colXml}</one:Columns>${rows}</one:Table>${oeChildrenXml(extraChildren)}</one:OE>`
+      const spacing =
+        xmlAttr('spaceBefore', theme.layout.table.blockSpacing.spaceBefore) +
+        xmlAttr('spaceAfter', theme.layout.table.blockSpacing.spaceAfter)
+      return `<one:OE${own} alignment="left"${spacing}><one:Table${tableAttrs} bordersVisible="${theme.layout.table.bordersVisible ? 'true' : 'false'}" hasHeaderRow="false"><one:Columns>${colXml}</one:Columns>${rows}</one:Table>${oeChildrenXml(extraChildren)}</one:OE>`
     }
     case 'math': {
       if (!node.display) return ''
       const own = objectAttrs(ids, node.source)
+      const spacing =
+        xmlAttr('spaceBefore', theme.layout.math.blockSpacing.spaceBefore) +
+        xmlAttr('spaceAfter', theme.layout.math.blockSpacing.spaceAfter) +
+        xmlAttr('spaceBetween', theme.layout.math.blockSpacing.spaceBetween)
       return (
-        `<one:OE${own} alignment="center" spaceBefore="8.8" spaceAfter="8.8" spaceBetween="16.0" quickStyleIndex="${QS.math}">` +
+        `<one:OE${own} alignment="center"${spacing} quickStyleIndex="${QS.math}">` +
         meta('omk-source', node.source) +
         meta('omk-type', 'latex') +
         textRun(node.html) +
@@ -489,6 +578,7 @@ function nodeXml(
       )
     }
     case 'mermaid': {
+      // Mermaid 渲染链路暂不纳入主题，保持原有页面 XML 样式。
       const own = objectAttrs(ids, node.source)
       const image = imageXml(node.image, ids, node.source)
       return (
@@ -504,8 +594,11 @@ function nodeXml(
       const own = objectAttrs(ids, node.source)
       const imageAttrs = objectAttrs(ids, undefined, { role: 'Image', source: node.source })
       const image = node.image ?? { format: 'png' as const, data: TRANSPARENT_PNG, width: 1, height: 1 }
+      const spacing =
+        xmlAttr('spaceBefore', theme.layout.image.blockSpacing.spaceBefore) +
+        xmlAttr('spaceAfter', theme.layout.image.blockSpacing.spaceAfter)
       return (
-        `<one:OE${own} alignment="center" spaceBefore="8.8" spaceAfter="8.8">` +
+        `<one:OE${own} alignment="center"${spacing}>` +
         meta('omk-type', 'image') +
         meta('omk-source', node.source) +
         meta('markdownaddin-image-src', node.src) +
@@ -567,7 +660,7 @@ function renderSequence(items: SequenceItem[], opts: BuildOptions, ids: ObjectId
     const xml =
       item.kind === 'node'
         ? nodeXml(item.node as NonListMdNode, opts, ids, children, quoteDepth)
-        : quoteParagraphXml(ids, item.paragraph, children)
+        : quoteParagraphXml(ids, opts.theme ?? DEFAULT_THEME, item.paragraph, children)
     if (xml) out.push(xml)
     else if (following.length) out.push(listContainerXml(following, opts, ids))
     index = next
@@ -592,17 +685,42 @@ export function buildOutlineChildrenXml(nodes: MdNode[], options: BuildOptions =
   return nodesXml(nodes, options, createObjectIds(options.objectIds))
 }
 
-function pageStylesXml(frontMatter?: string, cwd?: string): string {
+function tagDefXml(theme: MarkdownAddInTheme): string {
+  const tag = theme.page.tagDef
   return (
-    '<one:TagDef index="0" type="99" symbol="3" fontColor="automatic" highlightColor="none" name="To Do"/>' +
-    QUICK_STYLE_DEFS.map(
-      ([name, color, font, size, spacing, bold], index) =>
-        `<one:QuickStyleDef index="${index}" name="${escapeXmlAttribute(name)}" fontColor="${color}" highlightColor="automatic" font="${font}" fontSize="${size}"${bold ? ' bold="true"' : ''} spaceBefore="${spacing}" spaceAfter="${spacing}"/>`,
-    ).join('') +
-    PAGE_STYLE_META.map(([name, content]) => meta(name, content)).join('') +
+    `<one:TagDef index="${escapeXmlAttribute(tag.index)}" type="${escapeXmlAttribute(tag.type)}" symbol="${escapeXmlAttribute(tag.symbol)}"` +
+    ` fontColor="${escapeXmlAttribute(tag.fontColor)}" highlightColor="${escapeXmlAttribute(tag.highlightColor)}" name="${escapeXmlAttribute(tag.name)}"/>`
+  )
+}
+
+function fontMetaXml(theme: MarkdownAddInTheme): string {
+  const fontMeta = theme.page.fontMeta
+  if (!fontMeta) return ''
+  const json = JSON.stringify({
+    fontSize: fontMeta.fontSize,
+    color: fontMeta.color,
+    lang: fontMeta.lang,
+    font: fontMeta.font,
+  })
+  // 保持现有页面 XML 中 omk-font 的内容转义格式（先写入 &quot;，再由 meta 统一转义）
+  return meta('omk-font', json.replace(/"/g, '&quot;'))
+}
+
+function pageStylesXml(theme: MarkdownAddInTheme, frontMatter?: string, cwd?: string): string {
+  return (
+    tagDefXml(theme) +
+    theme.quickStyles
+      .map(
+        (style, index) =>
+          `<one:QuickStyleDef index="${index}" name="${escapeXmlAttribute(style.name)}" fontColor="${escapeXmlAttribute(style.fontColor)}" highlightColor="${escapeXmlAttribute(style.highlightColor)}" font="${escapeXmlAttribute(style.font)}" fontSize="${escapeXmlAttribute(style.fontSize)}"${style.bold ? ' bold="true"' : ''}${style.italic ? ' italic="true"' : ''}${xmlAttr('spaceBefore', style.spaceBefore)}${xmlAttr('spaceAfter', style.spaceAfter)}/>`,
+      )
+      .join('') +
+    pageStyleMeta(theme)
+      .map(([name, content]) => meta(name, content))
+      .join('') +
     meta('omk-schema', '2') +
-    meta('omk-font', '{&quot;fontSize&quot;:&quot;11pt&quot;,&quot;color&quot;:&quot;automatic&quot;,&quot;lang&quot;:&quot;&quot;,&quot;font&quot;:&quot;Calibri&quot;}') +
-    meta('omk-theme', 'default') +
+    fontMetaXml(theme) +
+    (theme.id ? meta('omk-theme', theme.id) : '') +
     (cwd ? meta('omk-cwd', cwd) : '') +
     (frontMatter ? meta('omk-frontmatter', frontMatter) : '')
   )
@@ -623,6 +741,7 @@ export interface PageXmlOptions extends BuildOptions {
  */
 export function buildPageXml(nodes: MdNode[], options: PageXmlOptions): string {
   const ids = createObjectIds(options.objectIds)
+  const theme = options.theme ?? DEFAULT_THEME
   const name = escapeXmlAttribute(options.name)
   const lang = escapeXmlAttribute(options.lang ?? 'zh-CN')
   // 按文档顺序分配 objectID：标题 → 大纲 → 正文
@@ -630,16 +749,22 @@ export function buildPageXml(nodes: MdNode[], options: PageXmlOptions): string {
   const outlineAttrs = objectAttrs(ids)
   const body = nodesXml(nodes, options, ids)
   const frontMatter = nodes.find((node): node is Extract<MdNode, { kind: 'frontmatter' }> => node.kind === 'frontmatter')?.source
+  const { position, size, indents, outlineChildLayout } = theme.page
+  const outlineLayout =
+    xmlAttr('listSpacing', outlineChildLayout.listSpacing) + xmlAttr('listAlignment', outlineChildLayout.listAlignment)
+  const indentXml = indents.levels
+    .map((level) => `<one:Indent level="${escapeXmlAttribute(level)}" indent="${escapeXmlAttribute(indents.indent)}"/>`)
+    .join('')
   return (
     `<?xml version="1.0"?>` +
     `<one:Page xmlns:one="${ONE_NAMESPACE}" ID="${escapeXmlAttribute(options.pageId)}" name="${name}" lang="${lang}">` +
-    pageStylesXml(frontMatter, options.cwd) +
+    pageStylesXml(theme, frontMatter, options.cwd) +
     `<one:Title lang="${lang}"><one:OE${titleAttrs} alignment="left" quickStyleIndex="${QS.title}">${textRun(options.name)}</one:OE></one:Title>` +
     `<one:Outline${outlineAttrs}>` +
-    `<one:Position x="36.0" y="122.400001525879" z="0"/><one:Size width="540.0" height="714.166259765625" isSetByUser="true"/>` +
+    `<one:Position x="${escapeXmlAttribute(position.x)}" y="${escapeXmlAttribute(position.y)}" z="${escapeXmlAttribute(position.z)}"/><one:Size width="${escapeXmlAttribute(size.width)}" height="${escapeXmlAttribute(size.height)}" isSetByUser="true"/>` +
     meta('markdownaddin', 'render') +
-    '<one:Indents><one:Indent level="1" indent="22.0"/><one:Indent level="2" indent="22.0"/><one:Indent level="3" indent="22.0"/><one:Indent level="4" indent="22.0"/></one:Indents>' +
-    `<one:OEChildren><one:ChildOELayout listSpacing="5.0" listAlignment="left"/>${body}</one:OEChildren>` +
+    `<one:Indents>${indentXml}</one:Indents>` +
+    `<one:OEChildren><one:ChildOELayout${outlineLayout}/>${body}</one:OEChildren>` +
     '</one:Outline></one:Page>'
   )
 }

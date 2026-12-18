@@ -2,7 +2,17 @@ import MarkdownIt from 'markdown-it'
 import type { StateInline, Token } from 'markdown-it'
 import { createHighlighterCore, type HighlighterCore } from 'shiki/core'
 import { createJavaScriptRegexEngine } from 'shiki/engine/javascript'
-import theme from 'shiki/themes/github-dark.mjs'
+import githubDark from 'shiki/themes/github-dark.mjs'
+import {
+  codeFallbackStyle,
+  DEFAULT_THEME,
+  htmlMarkStyle,
+  inlineCodeStyle,
+  inlineTtStyle,
+  markStyle,
+  mathPadStyle,
+  type MarkdownAddInTheme,
+} from './theme'
 import bash from 'shiki/langs/bash.mjs'
 import css from 'shiki/langs/css.mjs'
 import htmlLang from 'shiki/langs/html.mjs'
@@ -40,25 +50,27 @@ import 'mathjax-full/js/input/tex/verb/VerbConfiguration.js'
 import type { MmlNode } from 'mathjax-full/js/core/MmlTree/MmlNode.js'
 import type { Inline, ListItem, MdNode, TocEntry } from './types'
 
-export const INLINE_CODE_STYLE = `font-family:'Consolas';color:#C7254E;font-size:9.9pt;background:#F9F2F4`
-export const INLINE_TT_STYLE = `font-family:'Consolas';font-size:9.9pt`
+export const INLINE_CODE_STYLE = inlineCodeStyle(DEFAULT_THEME)
+export const INLINE_TT_STYLE = inlineTtStyle(DEFAULT_THEME)
 
 /** 行内 HTML 标签映射为 OneNote 支持的 CSS 样式；`kbd` 与 OneMark 一样只保留内部文本。 */
-const HTML_TAG_STYLES: Record<string, string> = {
-  u: 'text-decoration:underline',
-  s: 'text-decoration:line-through',
-  del: 'text-decoration:line-through',
-  strike: 'text-decoration:line-through',
-  b: 'font-weight:bold',
-  strong: 'font-weight:bold',
-  i: 'font-style:italic',
-  em: 'font-style:italic',
-  mark: 'background:#ffff00',
-  sup: 'vertical-align:super',
-  sub: 'vertical-align:sub',
-  code: INLINE_CODE_STYLE,
-  kbd: '',
-  tt: INLINE_TT_STYLE,
+function htmlTagStyles(theme: MarkdownAddInTheme): Record<string, string> {
+  return {
+    u: theme.inline.underline,
+    s: theme.inline.strikethrough,
+    del: theme.inline.strikethrough,
+    strike: theme.inline.strikethrough,
+    b: theme.inline.strong,
+    strong: theme.inline.strong,
+    i: theme.inline.em,
+    em: theme.inline.em,
+    mark: htmlMarkStyle(theme),
+    sup: theme.inline.superscript,
+    sub: theme.inline.subscript,
+    code: inlineCodeStyle(theme),
+    kbd: theme.inline.kbd,
+    tt: inlineTtStyle(theme),
+  }
 }
 const HTML_TAG_RE = /^<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9-]*)\b[^>]*>$/
 
@@ -207,7 +219,7 @@ let highlighterPromise: Promise<HighlighterCore> | null = null
 function getHighlighter(): Promise<HighlighterCore> {
   highlighterPromise ??= createHighlighterCore({
     engine: createJavaScriptRegexEngine(),
-    themes: [theme],
+    themes: [githubDark],
     langs: [bash, css, htmlLang, javascript, json, markdownLang, python, typescript, xmlLang],
   })
   return highlighterPromise
@@ -267,8 +279,9 @@ function renderMathMl(tex: string, display: boolean): string {
  * 生成 OneNote 公式片段：条件注释内的 MathML，并在开头隐藏 TeX 源码。
  * 形如 sample 中的 `<!--[if mathML]><math ...>...<![endif]-->`。
  */
-export function mathFragment(tex: string, display: boolean): string {
-  const pad = `<span style="font-family:'Calibri'">\u200B</span>`
+export function mathFragment(tex: string, display: boolean, theme: MarkdownAddInTheme = DEFAULT_THEME): string {
+  const padStyle = mathPadStyle(theme)
+  const pad = padStyle ? `<span style="${padStyle}">\u200B</span>` : `<span>\u200B</span>`
   let math: string
   try {
     math = renderMathMl(tex, display)
@@ -297,29 +310,30 @@ function renderText(text: string, stack: string[]): string {
 }
 
 /** 把 markdown-it 的行内 token 渲染为带内联样式的 HTML 片段（对应 `one:T` 的 CDATA 内容）。 */
-export async function renderInline(token: Token): Promise<string> {
+export async function renderInline(token: Token, theme: MarkdownAddInTheme = DEFAULT_THEME): Promise<string> {
+  const tagStyles = htmlTagStyles(theme)
   const stack: string[] = []
   let href: string | null = null
   let out = ''
   for (const child of token.children ?? []) {
     switch (child.type) {
       case 'strong_open':
-        stack.push('font-weight:bold')
+        stack.push(theme.inline.strong)
         break
       case 'em_open':
-        stack.push('font-style:italic')
+        stack.push(theme.inline.em)
         break
       case 's_open':
-        stack.push('text-decoration:line-through')
+        stack.push(theme.inline.strikethrough)
         break
       case 'sup_open':
-        stack.push('vertical-align:super')
+        stack.push(theme.inline.superscript)
         break
       case 'sub_open':
-        stack.push('vertical-align:sub')
+        stack.push(theme.inline.subscript)
         break
       case 'mark_open':
-        stack.push('background:yellow;mso-highlight:yellow')
+        stack.push(markStyle(theme))
         break
       case 'strong_close':
       case 'em_close':
@@ -338,7 +352,7 @@ export async function renderInline(token: Token): Promise<string> {
           if (!closing) out += '<br/>'
           break
         }
-        const htmlStyle = HTML_TAG_STYLES[tag]
+        const htmlStyle = tagStyles[tag]
         if (htmlStyle === undefined) break
         if (closing) stack.pop()
         else if (!/\/>$/.test(child.content)) stack.push(htmlStyle)
@@ -353,13 +367,13 @@ export async function renderInline(token: Token): Promise<string> {
         href = null
         break
       case 'code_inline':
-        out += `<span style="${INLINE_CODE_STYLE}">${escapeHtml(child.content)}</span>`
+        out += `<span style="${inlineCodeStyle(theme)}">${escapeHtml(child.content)}</span>`
         break
       case 'math_inline':
       case 'math_inline_display':
         out +=
           href === null
-            ? mathFragment(child.content, child.type === 'math_inline_display')
+            ? mathFragment(child.content, child.type === 'math_inline_display', theme)
             : escapeHtml(child.content) // 链接内部保持简单文本，不嵌套公式
         break
       case 'softbreak':
@@ -378,13 +392,16 @@ export async function renderInline(token: Token): Promise<string> {
   return out
 }
 
-async function highlightLines(code: string, lang: string): Promise<string[]> {
+async function highlightLines(code: string, lang: string, theme: MarkdownAddInTheme = DEFAULT_THEME): Promise<string[]> {
   const lines = code.split('\n')
+  const shikiTheme = theme.codeHighlight.shikiTheme
+  if (!shikiTheme) return lines.map((line) => escapeHtml(line))
   try {
     const highlighter = await getHighlighter()
     const resolved = ALIASES[lang] ?? lang
     if (!highlighter.getLoadedLanguages().includes(resolved)) throw new Error(`language not loaded: ${lang}`)
-    return highlighter.codeToTokensBase(code, { lang: resolved, theme: 'github-dark' }).map((line) =>
+    if (!highlighter.getLoadedThemes().includes(shikiTheme)) throw new Error(`theme not loaded: ${shikiTheme}`)
+    return highlighter.codeToTokensBase(code, { lang: resolved, theme: shikiTheme }).map((line) =>
       line
         .filter((token) => token.content !== '')
         .map((token) => {
@@ -397,7 +414,9 @@ async function highlightLines(code: string, lang: string): Promise<string[]> {
         .join(''),
     )
   } catch {
-    return lines.map((line) => `<span style="font-family:'Consolas';color:#C9D1D9">${escapeHtml(line)}</span>`)
+    const fallbackStyle = codeFallbackStyle(theme)
+    if (!fallbackStyle) return lines.map((line) => escapeHtml(line))
+    return lines.map((line) => `<span style="${fallbackStyle}">${escapeHtml(line)}</span>`)
   }
 }
 
@@ -413,18 +432,23 @@ interface BlockResult {
 
 const headingLevel = (tag: string): number => Number(tag.slice(1))
 
-async function readBlocks(tokens: Token[], start: number, endType: string): Promise<{ nodes: MdNode[]; next: number }> {
+async function readBlocks(
+  tokens: Token[],
+  start: number,
+  endType: string,
+  theme: MarkdownAddInTheme = DEFAULT_THEME,
+): Promise<{ nodes: MdNode[]; next: number }> {
   const nodes: MdNode[] = []
   let i = start
   while (i < tokens.length && tokens[i].type !== endType) {
-    const result = await readBlock(tokens, i)
+    const result = await readBlock(tokens, i, theme)
     if (result.node) nodes.push(result.node)
     i = result.next
   }
   return { nodes, next: Math.min(i + 1, tokens.length) }
 }
 
-async function readBlock(tokens: Token[], i: number): Promise<BlockResult> {
+async function readBlock(tokens: Token[], i: number, theme: MarkdownAddInTheme = DEFAULT_THEME): Promise<BlockResult> {
   const token = tokens[i]
   const sourceOf = (t: Token) =>
     t.map ? state.lines.slice(t.map[0], t.map[1]).join('\n').replace(/\s+$/, '') : t.content
@@ -437,7 +461,7 @@ async function readBlock(tokens: Token[], i: number): Promise<BlockResult> {
           kind: 'heading',
           level: headingLevel(token.tag),
           source: sourceOf(token),
-          html: await renderInline(inline),
+          html: await renderInline(inline, theme),
           text: inlinePlainText(inline),
           children: [],
         },
@@ -453,7 +477,7 @@ async function readBlock(tokens: Token[], i: number): Promise<BlockResult> {
       const displayMath = /^\s*\$\$([\s\S]*?)\$\$\s*$/.exec(source)
       if (displayMath) {
         const tex = displayMath[1].trim()
-        return { node: { kind: 'math', display: true, source, tex, html: mathFragment(tex, true) }, next: i + 3 }
+        return { node: { kind: 'math', display: true, source, tex, html: mathFragment(tex, true, theme) }, next: i + 3 }
       }
       const children = inline.children ?? []
       if (children.length === 1 && children[0]?.type === 'image') {
@@ -472,7 +496,7 @@ async function readBlock(tokens: Token[], i: number): Promise<BlockResult> {
           next: i + 3,
         }
       }
-      return { node: { kind: 'paragraph', source, text: inline.content, html: await renderInline(inline) }, next: i + 3 }
+      return { node: { kind: 'paragraph', source, text: inline.content, html: await renderInline(inline, theme) }, next: i + 3 }
     }
     case 'hr':
       return { node: { kind: 'hr', source: sourceOf(token) }, next: i + 1 }
@@ -482,14 +506,14 @@ async function readBlock(tokens: Token[], i: number): Promise<BlockResult> {
       const code = token.content.replace(/\n$/, '')
       // mermaid 代码块保留原始源码，图像由前端异步渲染后填入 image 字段
       if (lang === 'mermaid') return { node: { kind: 'mermaid', source: code, image: null }, next: i + 1 }
-      const htmlLines = await highlightLines(code, lang)
+      const htmlLines = await highlightLines(code, lang, theme)
       return {
         node: { kind: 'code', lang, lines: code.split('\n').map((source, index) => ({ source, html: htmlLines[index] ?? '' })) },
         next: i + 1,
       }
     }
     case 'blockquote_open': {
-      const { nodes, next } = await readBlocks(tokens, i + 1, 'blockquote_close')
+      const { nodes, next } = await readBlocks(tokens, i + 1, 'blockquote_close', theme)
       // sample 中引用段落的 omk-source 不带 `> ` 前缀；其余块保留层级
       const paragraphs = nodes.flatMap((node) => (node.kind === 'paragraph' ? [{ source: node.text, html: node.html }] : []))
       const children = nodes.filter((node) => node.kind !== 'paragraph')
@@ -497,7 +521,7 @@ async function readBlock(tokens: Token[], i: number): Promise<BlockResult> {
     }
     case 'bullet_list_open':
     case 'ordered_list_open': {
-      const { nodes, next } = await readList(tokens, i, token.type === 'ordered_list_open')
+      const { nodes, next } = await readList(tokens, i, token.type === 'ordered_list_open', theme)
       return { node: nodes, next }
     }
     case 'table_open': {
@@ -508,7 +532,7 @@ async function readBlock(tokens: Token[], i: number): Promise<BlockResult> {
         const t = tokens[j]
         if (t.type === 'tr_open') rows.push([])
         else if (t.type === 'th_open' || t.type === 'td_open') cell = { source: '', html: '' }
-        else if (t.type === 'inline' && cell) cell = { source: t.content, html: await renderInline(t) }
+        else if (t.type === 'inline' && cell) cell = { source: t.content, html: await renderInline(t, theme) }
         else if ((t.type === 'th_close' || t.type === 'td_close') && cell) {
           rows[rows.length - 1].push(cell)
           cell = null
@@ -557,7 +581,7 @@ async function readBlock(tokens: Token[], i: number): Promise<BlockResult> {
             kind: 'paragraph',
             source,
             text: inner,
-            html: await renderInline(inline),
+            html: await renderInline(inline, theme),
             ...(centered ? { align: 'center' as const } : {}),
           },
           next: i + 1,
@@ -570,7 +594,12 @@ async function readBlock(tokens: Token[], i: number): Promise<BlockResult> {
   }
 }
 
-async function readList(tokens: Token[], open: number, ordered: boolean): Promise<{ nodes: MdNode; next: number }> {
+async function readList(
+  tokens: Token[],
+  open: number,
+  ordered: boolean,
+  theme: MarkdownAddInTheme = DEFAULT_THEME,
+): Promise<{ nodes: MdNode; next: number }> {
   const close = ordered ? 'ordered_list_close' : 'bullet_list_close'
   const items: ListItem[] = []
   let i = open + 1
@@ -579,7 +608,7 @@ async function readList(tokens: Token[], open: number, ordered: boolean): Promis
       i++
       continue
     }
-    const { nodes, next } = await readBlocks(tokens, i + 1, 'list_item_close')
+    const { nodes, next } = await readBlocks(tokens, i + 1, 'list_item_close', theme)
     const first = nodes[0]
     const item: ListItem = { source: '', html: '', ordered, children: [] }
     // sample 中列表项的 omk-source 不含 `- `、`1. ` 等标记，标记由 one:List 还原
@@ -588,7 +617,7 @@ async function readList(tokens: Token[], open: number, ordered: boolean): Promis
       const text = task?.text ?? first.text
       item.source = text
       // 任务标记 `[x] ` 不属于渲染内容，去掉后重新解析行内节点
-      item.html = task ? await renderInline(markdownInline(text)) : first.html
+      item.html = task ? await renderInline(markdownInline(text), theme) : first.html
       if (task) item.task = { done: task.done }
     }
     const nested = nodes.find((node) => node.kind === 'list')
@@ -674,7 +703,7 @@ function applyTocEntries(nodes: MdNode[], entries: TocEntry[]): void {
 const state = { lines: [] as string[] }
 
 /** Markdown → 节点模型。代码高亮与公式转换是异步的。 */
-export async function markdownToNodes(markdown: string): Promise<MdNode[]> {
+export async function markdownToNodes(markdown: string, theme: MarkdownAddInTheme = DEFAULT_THEME): Promise<MdNode[]> {
   const normalized = markdown.replace(/\r\n/g, '\n')
   const frontMatterMatch = /^---[ \t]*\n[\s\S]*?\n(?:---|\.\.\.)[ \t]*(?=\n|$)/.exec(normalized)
   const frontMatter = frontMatterMatch?.[0] ?? null
@@ -685,7 +714,7 @@ export async function markdownToNodes(markdown: string): Promise<MdNode[]> {
     : normalized
   state.lines = body.split('\n')
   const md = createMarkdownIt()
-  const { nodes } = await readBlocks(md.parse(body, {}), 0, '__end__')
+  const { nodes } = await readBlocks(md.parse(body, {}), 0, '__end__', theme)
   if (frontMatter) nodes.unshift({ kind: 'frontmatter', source: frontMatter })
   const headings: Array<{ level: number; text: string }> = []
   collectHeadings(nodes, headings)
