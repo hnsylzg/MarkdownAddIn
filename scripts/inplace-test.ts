@@ -407,7 +407,7 @@ const restoredSourceOes = Array.from(compactDoc.documentElement.getElementsByTag
 )
 for (const oe of restoredSourceOes) {
   assert.equal(oe.getAttribute('quickStyleIndex'), pIndex, '还原出的源码行没有使用页面实际的 p 样式索引')
-  assert.match(oe.getAttribute('style') ?? '', /font-size:11\.0pt/, '还原出的源码行缺少 11pt 内联字号')
+  assert.equal(oe.getAttribute('style'), null, '还原出的源码行不应写内联字体样式，应保持默认字体')
 }
 console.log('重排 QuickStyleDef 后整页还原源码样式正确')
 

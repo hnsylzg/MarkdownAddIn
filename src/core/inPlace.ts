@@ -10,11 +10,9 @@
  */
 import { escapeHtml, markdownToNodes } from './markdown'
 import { renderMermaidNodes } from './mermaid'
-import { bodyStyle } from './theme'
 import {
   buildOutlineChildrenXml,
   buildPageXml,
-  DEFAULT_THEME,
   QUICK_STYLE_NAMES,
   QS,
   quickStyleDefAttributes,
@@ -276,8 +274,6 @@ function sourceLines(source: string): string[] {
   return source.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
 }
 
-const SOURCE_STYLE = bodyStyle(DEFAULT_THEME).replace(/\s*\n\s*/g, ' ')
-
 /**
  * OneNote 读回页面时会压缩并重排 `QuickStyleDef` 的索引（例如只剩 PageTitle + h1 时 h1 就是 index=1）。
  * 写入已存在页面不能假定规范索引仍然成立，必须按样式名解析页面实际索引；
@@ -338,8 +334,8 @@ function remapQuickStyleIndexes(nodes: Element[], styles: Map<string, number>): 
 function createSourceOe(doc: Document, text: string, styleIndex: number): Element {
   const oe = doc.createElementNS(ONE_NS, 'one:OE')
   oe.setAttribute('alignment', 'left')
+  // 不写内联 style，使用页面默认的 p 快速样式字体，与 OneNote 中手打的源码行一致。
   oe.setAttribute('quickStyleIndex', String(styleIndex))
-  oe.setAttribute('style', SOURCE_STYLE)
   // one:T 的内容是 OneNote 会按 HTML 解析的富文本；源码里的 < > & 必须先转义，
   // 否则 XML/HTML 标签会被 OneNote 吃掉、实体（如 &amp;）会被解码。
   const html = escapeHtml(text)
