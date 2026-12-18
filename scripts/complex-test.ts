@@ -120,6 +120,35 @@ assert.ok(nestedResult.xml.includes('<one:TagDef index="0" type="99" symbol="3"'
   const mixedParsed = parseOneNotePage(buildPageXml(await markdownToNodes(mixed), { pageId, name: 'test' }), parse)
   assert.equal(mixedParsed.markdown, mixed, '相邻列表块重新生成后引入了额外空行')
 
+  // 源码中用空行分隔的无序/有序列表，还原时必须保留中间空行
+  const separatedLists = [
+    '- 无序列表第一项',
+    '- 无序列表第二项，稍微长一点，看看换行后的缩进',
+    '- 无序列表第三项',
+    '',
+    '1. 有序列表第一项',
+    '1. 有序列表第二项',
+    '1. 有序列表第三项',
+  ].join('\n')
+  const separatedParsed = parseOneNotePage(buildPageXml(await markdownToNodes(separatedLists), { pageId, name: 'test' }), parse)
+  assert.equal(separatedParsed.markdown, separatedLists, '空行分隔的列表还原时丢失了空行')
+
+  // 引用块内段落与标题/嵌套引用交错时顺序不能改变，标题源码不能重复带 `> ` 前缀
+  const quoteOrderMd = ['> ###### 标题六', '>', '> 段落内容', '>', '> > 嵌套引用', '>', '> ##### 标题五'].join('\n')
+  const quoteOrderParsed = parseOneNotePage(buildPageXml(await markdownToNodes(quoteOrderMd), { pageId, name: 'test' }), parse)
+  const quoteOrderMarkdown = quoteOrderParsed.markdown
+  const order = ['###### 标题六', '段落内容', '嵌套引用', '##### 标题五'].map((text) => quoteOrderMarkdown.indexOf(text))
+  assert.ok(order.every((index) => index >= 0), '引用块内容缺失')
+  assert.ok(order.every((index, i) => i === 0 || order[i - 1]! < index), '引用块内块顺序错误')
+  assert.ok(!quoteOrderMarkdown.includes('> > ######'), '引用内标题源码重复带上了 > 前缀')
+
+  // 引用块内同一列表项下连续的多个子列表（无序 + 有序）不能丢失后面的列表
+  const quoteListMd = ['> + 充分等等', '>   + 子项一', '>   + 子项二', '>   1. 有序一', '>   2. 有序二'].join('\n')
+  const quoteListParsed = parseOneNotePage(buildPageXml(await markdownToNodes(quoteListMd), { pageId, name: 'test' }), parse)
+  for (const text of ['充分等等', '子项一', '子项二', '有序一', '有序二']) {
+    assert.ok(quoteListParsed.markdown.includes(text), `引用块内子列表内容丢失：${text}`)
+  }
+
   // 代码块后的列表挂在代码块 OE 的 OEChildren 中，回读时代码块不能把列表项误当成代码行
   const codeList = ['```python', 'print(1)', '```', '', '- 代码后列表'].join('\n')
   const codeListXml = buildPageXml(await markdownToNodes(codeList), { pageId, name: 'test' })
@@ -147,6 +176,73 @@ if (codeNode.kind === 'code') {
   assert.ok(!codeCase.xml.includes('<one:T></one:T>'), '不能有空的 one:T 干扰结构')
 }
 assert.ok(nodesToPreviewHtml(codeCase.nodes).includes('&lt;/one:T&gt;'))
+
+// 2.1) 常见编程语言的语法高亮（未加载语言会退回单色纯文本）
+const commonSyntaxSamples: Array<[string, string]> = [
+  ['yaml', 'name: markdown-addin\nenabled: true\nitems:\n  - one\n  - two'],
+  ['toml', 'name = "markdown-addin"\nversion = "1.0"\n[section]\nenabled = true'],
+  ['ini', '[section]\nname=markdown-addin\nenabled=true'],
+  ['diff', '--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-old line\n+new line'],
+  ['c', '#include <stdio.h>\nint main(void) { printf("hello %d\\n", 1); return 0; }'],
+  ['cpp', '#include <iostream>\nclass Demo { public: int value() const { return 42; } };'],
+  ['csharp', 'public class Demo { public int Value => 42; }'],
+  ['java', 'public class Demo { public static void main(String[] args) { System.out.println("hi"); } }'],
+  ['kotlin', 'fun main() { val answer: Int = 42; println("answer=$answer") }'],
+  ['go', 'package main\nimport "fmt"\nfunc main() { fmt.Println("hi") }'],
+  ['rust', 'fn main() { let answer: i32 = 42; println!("answer={answer}"); }'],
+  ['ruby', 'def hello(name)\n  puts "hello #{name}"\nend'],
+  ['php', '<?php function hello(string $name): string { return "hello $name"; }'],
+  ['sql', 'SELECT id, name FROM users WHERE active = 1 ORDER BY id DESC;'],
+  ['lua', 'local function hello(name)\n  print("hello " .. name)\nend'],
+  ['dart', 'void main() { final int answer = 42; print("answer=$answer"); }'],
+  ['swift', 'func hello(name: String) -> String { return "hello \\(name)" }'],
+  ['scala', 'object Demo { def main(args: Array[String]): Unit = println("hi") }'],
+  ['r', 'hello <- function(name) { paste("hello", name) }'],
+  ['powershell', '$name = "MarkdownAddIn"\nGet-ChildItem -Path . | Where-Object { $_.Name -like "*.md" }'],
+  ['bat', '@echo off\nset NAME=MarkdownAddIn\nif "%NAME%"=="MarkdownAddIn" echo ok'],
+  ['dockerfile', 'FROM node:20-alpine\nWORKDIR /app\nRUN npm install && npm run build'],
+  ['makefile', 'build:\n\tgo build -o app .\n\ntest:\n\tgo test ./...'],
+  ['cmake', 'cmake_minimum_required(VERSION 3.20)\nproject(demo)\nadd_executable(demo main.cpp)'],
+  ['jsx', 'const App = () => <div className="app">Hello {name}</div>;'],
+  ['tsx', 'const App = (props: { name: string }) => <div className="app">{props.name}</div>;'],
+  ['vue', '<template><div :class="active">{{ message }}</div></template>\n<script>export default { data: () => ({ active: true }) }</script>'],
+  ['svelte', '<script>let name = "world";</script>\n<h1>Hello {name}</h1>'],
+  ['graphql', 'query GetUser($id: ID!) { user(id: $id) { id name email } }'],
+  ['protobuf', 'syntax = "proto3";\nmessage User { string name = 1; int32 age = 2; }'],
+  ['latex', '\\documentclass{article}\n\\begin{document}\n\\section{Title}\nHello \\textbf{world}\n\\end{document}'],
+  ['nginx', 'server {\n  listen 80;\n  location / {\n    proxy_pass http://backend;\n  }\n}'],
+  ['objc', '#import <Foundation/Foundation.h>\n@interface Demo : NSObject\n- (void)hello;\n@end'],
+  ['perl', 'my $name = "world";\nprint "hello $name\\n";'],
+  ['groovy', 'class Demo { static void main(String[] args) { println "hello" } }'],
+]
+for (const [lang, sample] of commonSyntaxSamples) {
+  const [highlighted] = await markdownToNodes(['```' + lang, sample, '```'].join('\n'))
+  assert.equal(highlighted?.kind, 'code', `${lang}: 代码块节点类型不正确`)
+  if (highlighted?.kind !== 'code') continue
+  const colors = new Set(highlighted.lines.flatMap((line) => line.html.match(/color:#[0-9a-fA-F]{6}/g) ?? []))
+  assert.ok(colors.size >= 2, `${lang}: 未进行语法高亮（颜色种类：${colors.size}）`)
+}
+// 常见别名应映射到对应语言
+const aliasSamples: Array<[string, string]> = [
+  ['yml', commonSyntaxSamples[0]![1]],
+  ['c++', commonSyntaxSamples[5]![1]],
+  ['c#', commonSyntaxSamples[6]![1]],
+  ['cs', commonSyntaxSamples[6]![1]],
+  ['ps1', commonSyntaxSamples[19]![1]],
+  ['pwsh', commonSyntaxSamples[19]![1]],
+  ['golang', commonSyntaxSamples[9]![1]],
+  ['rs', commonSyntaxSamples[10]![1]],
+  ['kt', commonSyntaxSamples[8]![1]],
+  ['sh', 'name="value"\necho "hello $name" # comment'],
+  ['md', '# Title\n\n**bold** and `code`'],
+]
+for (const [alias, sample] of aliasSamples) {
+  const [highlighted] = await markdownToNodes(['```' + alias, sample, '```'].join('\n'))
+  assert.equal(highlighted?.kind, 'code', `${alias}: 别名代码块节点类型不正确`)
+  if (highlighted?.kind !== 'code') continue
+  const colors = new Set(highlighted.lines.flatMap((line) => line.html.match(/color:#[0-9a-fA-F]{6}/g) ?? []))
+  assert.ok(colors.size >= 2, `${alias}: 别名未进行语法高亮（颜色种类：${colors.size}）`)
+}
 
 // 3. 行内公式、块级公式与公式段落中的 XML 特殊字符
 const mathMd = [
@@ -231,6 +327,27 @@ const quoteCase = await checkRoundTrip('引用与嵌套引用', quoteMd)
   assert.equal(quoteTables[0]!.getAttribute('bordersVisible'), 'false', '第一层引用表格应隐藏边框')
   assert.equal(quoteTables[1]!.getAttribute('bordersVisible'), 'true', '第二层嵌套引用表格应显示边框')
   assert.equal(quoteTables[2]!.getAttribute('bordersVisible'), 'true', '第三层嵌套引用表格应显示边框')
+  const quoteWidths = quoteTables.map((table) =>
+    Number(table.getElementsByTagNameNS(quoteNs, 'Column')[0]!.getAttribute('width')),
+  )
+  assert.ok(
+    quoteWidths[0]! > quoteWidths[1]! && quoteWidths[1]! > quoteWidths[2]!,
+    '嵌套引用表格宽度应逐层缩小，避免撑宽外层引用',
+  )
+  // 引用内的代码块同样不能使用顶层宽度，否则会撑宽引用块
+  const quoteCodeMd = ['> 引用里的代码：', '>', '> ```ts', '> const x = 1', '> ```'].join('\n')
+  const quoteCodeDoc = parse(buildPageXml(await markdownToNodes(quoteCodeMd), { pageId, name: 'test' }))
+  const quoteCodeTables = Array.from(quoteCodeDoc.getElementsByTagNameNS(quoteNs, 'Table')).filter((table) => {
+    const firstRow = table.getElementsByTagNameNS(quoteNs, 'Row')[0]
+    const firstCell = firstRow && Array.from(firstRow.children).find((child) => child.localName === 'Cell')
+    return firstCell?.getAttribute('shadingColor') === '#0D1117'
+  })
+  assert.equal(quoteCodeTables.length, 1, '引用内代码块应生成一个单格表格')
+  assert.equal(
+    quoteCodeTables[0]!.getElementsByTagNameNS(quoteNs, 'Column')[0]!.getAttribute('width'),
+    '514.0',
+    '引用内代码块应使用引用深度对应的宽度',
+  )
   assert.equal(quoteTables[0]!.parentElement!.getAttribute('spaceBefore'), '8.8', '第一层引用外层 OE 段前间距应为 8.8')
   assert.equal(quoteTables[0]!.parentElement!.getAttribute('spaceAfter'), '8.8', '第一层引用外层 OE 段后间距应为 8.8')
   for (const nestedTable of quoteTables.slice(1)) {
@@ -285,6 +402,21 @@ assert.ok(htmlTags.includes('<span style="vertical-align:super">上</span>'), 'H
 assert.ok(htmlTags.includes('<span style="vertical-align:sub">下</span>'), 'HTML sub 标签应渲染为下标')
 assert.ok(htmlTags.includes('<span style="font-weight:bold">粗</span>'), 'HTML strong 标签应渲染为粗体')
 assert.ok(htmlTags.includes('<span style="font-style:italic">斜</span>'), 'HTML em 标签应渲染为斜体')
+// 回归：方括号内的 ^ / ~ / == / $ 等自定义行内规则在 silent 扫描时必须推进 state.pos（脚注样式引用会触发）
+const footnoteLikeNodes = await markdownToNodes('脚注引用[^1]，以及另一个脚注[^2]。')
+assert.equal(footnoteLikeNodes[0]?.kind, 'paragraph', '脚注样式方括号应正常解析为段落')
+const footnoteLikeHtml = footnoteLikeNodes[0]?.kind === 'paragraph' ? footnoteLikeNodes[0].html : ''
+assert.ok(footnoteLikeHtml.includes('[^1]') && footnoteLikeHtml.includes('[^2]'), '脚注样式引用不应被当成上标吞掉')
+assert.ok(!footnoteLikeHtml.includes('vertical-align:super'), '脚注样式引用不应生成上标')
+const braceScriptNodes = await markdownToNodes('^{上标}、_{下标}')
+const braceScriptHtml = braceScriptNodes[0]?.kind === 'paragraph' ? braceScriptNodes[0].html : ''
+assert.ok(braceScriptHtml.includes('<span style="vertical-align:super">上标</span>'), '^{...} 应渲染为上标')
+assert.ok(braceScriptHtml.includes('<span style="vertical-align:sub">下标</span>'), '_{...} 应渲染为下标')
+// 脚注定义 `[^1]: ...` 不能被 markdown-it 当成链接引用定义吞掉
+const footnoteDefMd = '这是一个脚注引用的示例[^1]。\n\n[^1]: 这是脚注文本。'
+const footnoteDefCase = await checkRoundTrip('脚注定义保留', footnoteDefMd)
+assert.ok(footnoteDefCase.xml.includes('这是脚注文本。'), '脚注定义文字不应丢失')
+assert.ok(footnoteDefCase.xml.includes('[^1]: 这是脚注文本。'), '脚注定义源码应保留在渲染内容中')
 
 // 8. [toc] 目录：按标题层级嵌套并生成 OneNote 页内链接占位
 const tocMd = [

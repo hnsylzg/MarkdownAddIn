@@ -131,6 +131,25 @@ function xmlAttr(name: string, value: string): string {
   return value ? ` ${name}="${escapeXmlAttribute(value)}"` : ''
 }
 
+/** 按引用嵌套深度缩小宽度（pt）：每深一层减去 quoteNestedStep。 */
+function shrinkWidthForQuote(theme: MarkdownAddInTheme, baseWidth: string, quoteDepth: number): string {
+  if (quoteDepth <= 0) return baseWidth
+  const base = Number.parseFloat(baseWidth)
+  const step = Number.parseFloat(theme.layout.columns.quoteNestedStep)
+  if (!Number.isFinite(base) || !Number.isFinite(step) || step <= 0) return baseWidth
+  const value = Math.max(1, base - step * quoteDepth)
+  return Number.isInteger(value) ? `${value}.0` : String(value)
+}
+
+/** 引用块内部（嵌套引用 / 代码块等）的单格表格列宽。 */
+function quoteTableWidth(theme: MarkdownAddInTheme, quoteDepth: number): string {
+  return shrinkWidthForQuote(theme, theme.layout.columns.singleCell, quoteDepth)
+}
+
+function formatNumber(value: number): string {
+  return Number.isInteger(value) ? `${value}.0` : String(Math.round(value * 100) / 100)
+}
+
 /** `<one:T>` 的内容放在 CDATA 里；内容中的 `]]>` 需要拆成两段。 */
 export function cdata(content: string): string {
   return `<![CDATA[${content.replace(/]]>/g, ']]]]><![CDATA[>')}]]>`
@@ -278,6 +297,7 @@ function singleCellTable(
   source: string,
   children: () => string,
   bordersVisible = false,
+  columnWidth = theme.layout.columns.singleCell,
 ): string {
   const table = objectAttrs(ids, undefined, { role: 'Table', source })
   const row = objectAttrs(ids, undefined, { role: 'Row', source })
@@ -287,7 +307,7 @@ function singleCellTable(
   const listSpacing = xmlAttr('listSpacing', theme.layout.list.nested.listSpacing)
   return (
     `<one:Table${table} bordersVisible="${bordersVisible ? 'true' : 'false'}" hasHeaderRow="false">` +
-    `<one:Columns><one:Column index="0"${xmlAttr('width', theme.layout.columns.singleCell)} isLocked="true"/></one:Columns>` +
+    `<one:Columns><one:Column index="0"${xmlAttr('width', columnWidth)} isLocked="true"/></one:Columns>` +
     `<one:Row${row}${meetingContentType}><one:Cell${cell}${shading}>` +
     `<one:OEChildren><one:ChildOELayout${xmlAttr('spaceAfter', layoutAfter)}${listSpacing}/>${children()}</one:OEChildren>` +
     `</one:Cell></one:Row></one:Table>`
@@ -373,7 +393,10 @@ function listItemXml(opts: BuildOptions, ids: ObjectIds, item: ListItem, ordered
     xmlAttr('spaceAfter', theme.layout.oe.spaceAfter) +
     xmlAttr('spaceBetween', theme.layout.oe.spaceBetween)
   // 顺序必须是 Meta 先于 List/T：OneNote 2013 schema 不接受 List 之后的 Meta。
-  const inner = isTask ? tag + metaXml + list + textRun(item.html) : metaXml + list + textRun(item.html)
+  const breakMeta = item.breakBefore ? meta('omk-list-break', '1') : ''
+  const inner = isTask
+    ? tag + metaXml + breakMeta + list + textRun(item.html)
+    : metaXml + breakMeta + list + textRun(item.html)
   return `<one:OE${own} alignment="left"${spacing} quickStyleIndex="${isTask ? QS.task : ordered ? QS.ol : QS.ul}"${style}>${inner + children}</one:OE>`
 }
 
@@ -436,7 +459,12 @@ function tocEntriesXml(
     .join('')
 }
 
-function tocXml(node: Extract<MdNode, { kind: 'toc' }>, ids: ObjectIds, theme: MarkdownAddInTheme): string {
+function tocXml(
+  node: Extract<MdNode, { kind: 'toc' }>,
+  ids: ObjectIds,
+  theme: MarkdownAddInTheme,
+  quoteDepth = 0,
+): string {
   const source = node.source || '[toc]'
   const own = objectAttrs(ids, source)
   const table = objectAttrs(ids, undefined, { role: 'Table', source })
@@ -447,10 +475,11 @@ function tocXml(node: Extract<MdNode, { kind: 'toc' }>, ids: ObjectIds, theme: M
   const tocLayout =
     xmlAttr('spaceAfter', theme.layout.toc.tableLayoutAfter) +
     xmlAttr('listSpacing', theme.layout.list.nested.listSpacing)
+  const width = shrinkWidthForQuote(theme, theme.layout.columns.toc, quoteDepth)
   return (
     `<one:OE${own} alignment="left">${meta('omk-source', source)}${meta('omk-type', 'toc')}` +
     `<one:Table${table} bordersVisible="false" hasHeaderRow="false">` +
-    `<one:Columns><one:Column index="0"${xmlAttr('width', theme.layout.columns.toc)} isLocked="true"/></one:Columns>` +
+    `<one:Columns><one:Column index="0"${xmlAttr('width', width)} isLocked="true"/></one:Columns>` +
     `<one:Row${row}${rowType}><one:Cell${cell}><one:OEChildren><one:ChildOELayout${tocLayout}/>${entries}</one:OEChildren></one:Cell></one:Row>` +
     `</one:Table></one:OE>`
   )
@@ -474,13 +503,21 @@ function nodeXml(
       const own = objectAttrs(ids, undefined, { role: 'code', source })
       const lineSpacing = xmlAttr('spaceBetween', theme.layout.code.lineSpacing)
       const emptyLine = theme.color.codeTextColor ? `<span style="color:${theme.color.codeTextColor}"></span>` : ''
-      const table = singleCellTable(ids, theme, theme.color.codeBackground, theme.layout.code.tableLayoutAfter, source, () =>
-        node.lines
-          .map(
-            (line) =>
-              `<one:OE${objectAttrs(ids, line.source)} alignment="left"${lineSpacing} quickStyleIndex="${QS.code}">${textContent(line.source, line.html || emptyLine)}</one:OE>`,
-          )
-          .join(''),
+      const table = singleCellTable(
+        ids,
+        theme,
+        theme.color.codeBackground,
+        theme.layout.code.tableLayoutAfter,
+        source,
+        () =>
+          node.lines
+            .map(
+              (line) =>
+                `<one:OE${objectAttrs(ids, line.source)} alignment="left"${lineSpacing} quickStyleIndex="${QS.code}">${textContent(line.source, line.html || emptyLine)}</one:OE>`,
+            )
+            .join(''),
+        false,
+        quoteTableWidth(theme, quoteDepth),
       )
       const blockSpacing =
         xmlAttr('spaceBefore', theme.layout.code.blockSpacing.spaceBefore) +
@@ -488,7 +525,7 @@ function nodeXml(
       return `<one:OE${own} alignment="left"${blockSpacing}>${meta('omk-type', `code-${node.lang}`)}${table}${oeChildrenXml(extraChildren)}</one:OE>`
     }
     case 'toc':
-      return tocXml(node, ids, theme)
+      return tocXml(node, ids, theme, quoteDepth)
     case 'frontmatter':
       return ''
     case 'hr': {
@@ -497,11 +534,12 @@ function nodeXml(
       const spacing =
         xmlAttr('spaceBefore', theme.layout.hr.spacing.spaceBefore) +
         xmlAttr('spaceAfter', theme.layout.hr.spacing.spaceAfter)
+      const hrWidth = shrinkWidthForQuote(theme, theme.layout.hr.width, quoteDepth)
       return (
         `<one:OE${own} alignment="center"${spacing}>` +
         meta('omk-type', 'hr') +
         meta('omk-source', node.source) +
-        `<one:Image${image}><one:Size width="${escapeXmlAttribute(theme.layout.hr.width)}" height="${escapeXmlAttribute(theme.layout.hr.height)}" isSetByUser="true"/><one:Data>${HR_LINE_PNG}</one:Data></one:Image>` +
+        `<one:Image${image}><one:Size width="${escapeXmlAttribute(hrWidth)}" height="${escapeXmlAttribute(theme.layout.hr.height)}" isSetByUser="true"/><one:Data>${HR_LINE_PNG}</one:Data></one:Image>` +
         '</one:OE>'
       )
     }
@@ -511,6 +549,7 @@ function nodeXml(
       // 嵌套引用（引用块内的引用块）：外层 OE 段前 5.5，表格边框可见，与 OneMark 导出对齐
       const nested = quoteDepth > 0
       const quote = theme.layout.quote
+      const quoteWidth = quoteTableWidth(theme, quoteDepth)
       const table = singleCellTable(
         ids,
         theme,
@@ -518,13 +557,18 @@ function nodeXml(
         quote.tableLayoutAfter,
         source,
         () => {
-          const items: SequenceItem[] = [
-            ...node.paragraphs.map((paragraph): SequenceItem => ({ kind: 'quoteParagraph', paragraph })),
-            ...node.children.map((child): SequenceItem => ({ kind: 'node', node: child })),
-          ]
+          const content =
+            node.blocks ?? [
+              ...node.paragraphs.map((paragraph) => ({ kind: 'paragraph' as const, paragraph })),
+              ...node.children.map((child) => ({ kind: 'node' as const, node: child })),
+            ]
+          const items: SequenceItem[] = content.map((block): SequenceItem =>
+            block.kind === 'paragraph' ? { kind: 'quoteParagraph', paragraph: block.paragraph } : { kind: 'node', node: block.node },
+          )
           return renderSequence(items, opts, ids, quoteDepth + 1)
         },
         nested ? quote.nestedBordersVisible : quote.bordersVisible,
+        quoteWidth,
       )
       const spaceBefore = nested ? quote.blockSpacing.spaceBeforeNested : quote.blockSpacing.spaceBefore
       const spacing = xmlAttr('spaceBefore', spaceBefore) + xmlAttr('spaceAfter', quote.blockSpacing.spaceAfter)
@@ -532,9 +576,18 @@ function nodeXml(
     }
     case 'table': {
       const columns = Math.max(1, ...node.rows.map((row) => row.length))
+      const baseColumnWidth = Number.parseFloat(theme.layout.columns.table)
+      const availableWidth = Number.parseFloat(quoteTableWidth(theme, quoteDepth))
+      const totalBaseWidth = baseColumnWidth * columns
+      const columnWidth =
+        Number.isFinite(baseColumnWidth) &&
+        Number.isFinite(availableWidth) &&
+        totalBaseWidth > availableWidth
+          ? formatNumber(availableWidth / columns)
+          : theme.layout.columns.table
       const colXml = Array.from(
         { length: columns },
-        (_, index) => `<one:Column index="${index}"${xmlAttr('width', theme.layout.columns.table)}/>`,
+        (_, index) => `<one:Column index="${index}"${xmlAttr('width', columnWidth)}/>`,
       ).join('')
       const source = anchorSource(node)
       const own = objectAttrs(ids, undefined, { role: 'table', source })
@@ -594,6 +647,14 @@ function nodeXml(
       const own = objectAttrs(ids, node.source)
       const imageAttrs = objectAttrs(ids, undefined, { role: 'Image', source: node.source })
       const image = node.image ?? { format: 'png' as const, data: TRANSPARENT_PNG, width: 1, height: 1 }
+      const availableWidth = Number.parseFloat(quoteTableWidth(theme, quoteDepth))
+      let imageWidth = image.width
+      let imageHeight = image.height
+      if (Number.isFinite(availableWidth) && imageWidth > availableWidth) {
+        const scale = availableWidth / imageWidth
+        imageWidth = Math.max(1, Math.round(imageWidth * scale * 10) / 10)
+        imageHeight = Math.max(1, Math.round(imageHeight * scale * 10) / 10)
+      }
       const spacing =
         xmlAttr('spaceBefore', theme.layout.image.blockSpacing.spaceBefore) +
         xmlAttr('spaceAfter', theme.layout.image.blockSpacing.spaceAfter)
@@ -603,7 +664,7 @@ function nodeXml(
         meta('omk-source', node.source) +
         meta('markdownaddin-image-src', node.src) +
         `<one:Image${imageAttrs} format="${image.format}">` +
-        `<one:Size width="${image.width}" height="${image.height}" isSetByUser="true"/>` +
+        `<one:Size width="${imageWidth}" height="${imageHeight}" isSetByUser="true"/>` +
         `<one:Data>${image.data}</one:Data>` +
         '</one:Image>' +
         oeChildrenXml(extraChildren) +

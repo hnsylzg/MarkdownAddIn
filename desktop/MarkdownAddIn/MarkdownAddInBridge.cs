@@ -1,8 +1,10 @@
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Globalization;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Windows.Media.Imaging;
 using System.Xml;
 using System.Xml.Linq;
 using OneNote = Microsoft.Office.Interop.OneNote;
@@ -235,9 +237,26 @@ public sealed class MarkdownAddInBridge
     private const string ImageSrcMeta = "markdownaddin-image-src";
     private const double ImageMaxWidthPt = 520.0;
     private const double ImagePxToPt = 0.75;
+    private const int ImageMaxBytes = 20 * 1024 * 1024;
+    private const int ImageDownloadTimeoutMs = 15000;
+
+    private sealed class DecodedImage
+    {
+        public DecodedImage(int width, int height, byte[] png)
+        {
+            Width = width;
+            Height = height;
+            Png = png;
+        }
+
+        public int Width { get; }
+        public int Height { get; }
+        public byte[] Png { get; }
+    }
 
     /// <summary>
-    /// 把 Markdown 图片节点中的本地路径解析为内嵌在 OneNote 页面里的 PNG 数据。
+    /// 把 Markdown 图片节点解析为内嵌在 OneNote 页面里的 PNG 数据。
+    /// 支持 http/https 远程图片、data: base64 URI 以及本地路径；
     /// 相对路径按传入的 baseDir（导入文件目录）或页面 Meta `omk-cwd` 解析。
     /// </summary>
     public string ResolveImages(string pageId, string baseDir = "") => Invoke("解析图片", () =>
@@ -266,30 +285,25 @@ public sealed class MarkdownAddInBridge
             ? MetaContent(root, ns, "omk-cwd") ?? string.Empty
             : baseDir;
         var changed = false;
+        var imageCache = new Dictionary<string, DecodedImage?>(StringComparer.Ordinal);
         foreach (var item in entries)
         {
             var entry = item.Element;
             var src = item.Src!.Trim();
-            if (src.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                src.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
-                src.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
-                continue;
-            var path = ResolveImagePath(src, effectiveBase);
-            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) continue;
             try
             {
-                using var image = Image.FromFile(path!);
-                var naturalWidth = Math.Max(1, image.Width) * ImagePxToPt;
-                var naturalHeight = Math.Max(1, image.Height) * ImagePxToPt;
+                if (!imageCache.TryGetValue(src, out var decoded))
+                {
+                    decoded = LoadAndDecodeImage(src, effectiveBase);
+                    imageCache[src] = decoded;
+                }
+                if (decoded == null || decoded.Png.Length == 0) continue;
+                var naturalWidth = Math.Max(1, decoded.Width) * ImagePxToPt;
+                var naturalHeight = Math.Max(1, decoded.Height) * ImagePxToPt;
                 var scale = Math.Min(1.0, ImageMaxWidthPt / naturalWidth);
                 var width = Math.Max(1.0, Math.Round(naturalWidth * scale * 10.0) / 10.0);
                 var height = Math.Max(1.0, Math.Round(naturalHeight * scale * 10.0) / 10.0);
-                string base64;
-                using (var stream = new MemoryStream())
-                {
-                    image.Save(stream, ImageFormat.Png);
-                    base64 = Convert.ToBase64String(stream.ToArray());
-                }
+                var base64 = Convert.ToBase64String(decoded.Png);
 
                 var imageNode = entry.Element(ns + "Image");
                 if (imageNode == null)
@@ -311,7 +325,7 @@ public sealed class MarkdownAddInBridge
             }
             catch
             {
-                // 单张图片损坏或无法读取时跳过，不影响其他内容和整页导入
+                // 单张图片损坏、下载失败或无法读取时跳过，不影响其他内容和整页导入
             }
         }
 
@@ -334,6 +348,184 @@ public sealed class MarkdownAddInBridge
         if (Path.IsPathRooted(value)) return Path.GetFullPath(value);
         if (string.IsNullOrWhiteSpace(baseDir)) return null;
         return Path.GetFullPath(Path.Combine(baseDir, value.Replace('/', Path.DirectorySeparatorChar)));
+    }
+
+    private static DecodedImage? LoadAndDecodeImage(string src, string baseDir)
+    {
+        try
+        {
+            if (src.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                src.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (var candidate in RemoteImageCandidates(src))
+                {
+                    var bytes = DownloadRemoteImage(candidate);
+                    if (bytes == null || bytes.Length == 0) continue;
+                    if (TryDecodeImage(bytes, out var remoteDecoded)) return remoteDecoded;
+                }
+                return null;
+            }
+
+            var data = src.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+                ? DecodeDataUri(src)
+                : ReadLocalImageBytes(src, baseDir);
+            if (data == null || data.Length == 0) return null;
+            return TryDecodeImage(data, out var decoded) ? decoded : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static byte[]? ReadLocalImageBytes(string src, string baseDir)
+    {
+        var path = ResolveImagePath(src, baseDir);
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
+        return File.ReadAllBytes(path);
+    }
+
+    /// <summary>
+    /// 远程图片候选地址。B 站图片 CDN（hdslb.com）的图片处理后缀可能把格式指定为
+    /// .avif / .webp，若系统缺少对应解码器，则回退到同尺寸的 .png/.jpg 版本或原图。
+    /// </summary>
+    private static IEnumerable<string> RemoteImageCandidates(string url)
+    {
+        yield return url;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+            !uri.Host.EndsWith("hdslb.com", StringComparison.OrdinalIgnoreCase))
+            yield break;
+
+        var path = uri.AbsolutePath;
+        var at = path.LastIndexOf('@');
+        if (at <= 0 || at >= path.Length - 1) yield break;
+        var suffix = path.Substring(at + 1);
+        var dot = suffix.LastIndexOf('.');
+        if (dot < 0) yield break;
+        var format = suffix.Substring(dot).ToLowerInvariant();
+        if (format != ".avif" && format != ".webp") yield break;
+
+        var originalPath = path.Substring(0, at);
+        var originalExt = Path.GetExtension(originalPath).ToLowerInvariant();
+        var targetExt = originalExt == ".png" ? ".png" : ".jpg";
+        var rewrittenPath = path.Substring(0, at + 1) + suffix.Substring(0, dot) + targetExt;
+        var rewritten = new UriBuilder(uri) { Path = rewrittenPath }.Uri.AbsoluteUri;
+        if (!string.Equals(rewritten, url, StringComparison.Ordinal))
+            yield return rewritten;
+
+        var original = new UriBuilder(uri) { Path = originalPath }.Uri.AbsoluteUri;
+        if (!string.Equals(original, url, StringComparison.Ordinal) &&
+            !string.Equals(original, rewritten, StringComparison.Ordinal))
+            yield return original;
+    }
+
+    /// <summary>
+    /// 先用 GDI+ 解码常见位图（PNG/JPEG/GIF/BMP 等）；失败时回退到系统 WIC 解码器，
+    /// 以支持 AVIF / WebP（取决于 Windows 已安装的图像解码扩展）。
+    /// </summary>
+    private static bool TryDecodeImage(byte[] bytes, out DecodedImage? decoded)
+    {
+        decoded = null;
+        try
+        {
+            using var imageStream = new MemoryStream(bytes);
+            using var image = Image.FromStream(imageStream);
+            using var pngStream = new MemoryStream();
+            image.Save(pngStream, ImageFormat.Png);
+            decoded = new DecodedImage(image.Width, image.Height, pngStream.ToArray());
+            return true;
+        }
+        catch
+        {
+            // GDI+ 不支持 AVIF/WebP 等格式，继续尝试 WIC
+        }
+
+        try
+        {
+            using var wicStream = new MemoryStream(bytes);
+            var decoder = BitmapDecoder.Create(
+                wicStream,
+                BitmapCreateOptions.None,
+                BitmapCacheOption.OnLoad);
+            if (decoder.Frames.Count == 0) return false;
+            var frame = decoder.Frames[0];
+            if (frame.PixelWidth <= 0 || frame.PixelHeight <= 0) return false;
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(frame));
+            using var pngStream = new MemoryStream();
+            encoder.Save(pngStream);
+            var png = pngStream.ToArray();
+            if (png.Length == 0) return false;
+            decoded = new DecodedImage(frame.PixelWidth, frame.PixelHeight, png);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static byte[]? DownloadRemoteImage(string url)
+    {
+        try
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+                return null;
+            // .NET Framework 4.6.2 默认可能不启用 TLS 1.2，访问现代图片站点需要显式打开
+            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            var request = (HttpWebRequest)WebRequest.Create(uri);
+            request.Method = "GET";
+            request.Timeout = ImageDownloadTimeoutMs;
+            request.ReadWriteTimeout = ImageDownloadTimeoutMs;
+            request.AllowAutoRedirect = true;
+            request.UserAgent = "MarkdownAddIn/1.0";
+            request.Accept = "image/*,*/*;q=0.8";
+            using var response = (HttpWebResponse)request.GetResponse();
+            if (response.StatusCode < HttpStatusCode.OK || response.StatusCode >= HttpStatusCode.Ambiguous)
+                return null;
+            if (response.ResponseUri != null &&
+                response.ResponseUri.Scheme != Uri.UriSchemeHttp &&
+                response.ResponseUri.Scheme != Uri.UriSchemeHttps)
+                return null;
+            if (response.ContentLength > ImageMaxBytes) return null;
+            using var remote = response.GetResponseStream();
+            if (remote == null) return null;
+            using var memory = new MemoryStream();
+            var buffer = new byte[81920];
+            var total = 0;
+            int read;
+            while ((read = remote.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                total += read;
+                if (total > ImageMaxBytes) return null;
+                memory.Write(buffer, 0, read);
+            }
+            return memory.ToArray();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static byte[]? DecodeDataUri(string src)
+    {
+        try
+        {
+            var comma = src.IndexOf(',');
+            if (comma < 0) return null;
+            var metadata = src.Substring(5, comma - 5);
+            if (!metadata.Split(';').Any(part => part.Trim().Equals("base64", StringComparison.OrdinalIgnoreCase)))
+                return null;
+            var base64 = src.Substring(comma + 1).Trim();
+            var bytes = Convert.FromBase64String(base64);
+            return bytes.Length > ImageMaxBytes ? null : bytes;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     /// <summary>

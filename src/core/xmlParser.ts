@@ -1,4 +1,4 @@
-import type { Inline, ListItem, MdNode } from './types'
+import type { BlockquoteContent, Inline, ListItem, MdNode } from './types'
 import { ONE_NAMESPACE } from './types'
 
 /** 解析 OneNote 页面 XML 得到的结果。 */
@@ -113,9 +113,20 @@ function readObject(oe: Element, warnings: string[]): { node: MdNode | null; pen
   if (type === 'blockquote') {
     // 直接读取单元格下的 OE：段落保留为 Inline，列表/代码块等保留为子节点层级
     const nested = walk(tableCellObjects(oe), warnings)
-    const paragraphs = nested.flatMap((node) => (node.kind === 'paragraph' ? [{ source: node.source, html: node.html }] : []))
-    const children = nested.filter((node) => node.kind !== 'paragraph')
-    return { pendingChildren, node: { kind: 'blockquote', paragraphs, children } }
+    const paragraphs: Inline[] = []
+    const children: MdNode[] = []
+    const blocks: BlockquoteContent[] = []
+    for (const node of nested) {
+      if (node.kind === 'paragraph') {
+        const paragraph = { source: node.source, html: node.html }
+        paragraphs.push(paragraph)
+        blocks.push({ kind: 'paragraph', paragraph })
+      } else {
+        children.push(node)
+        blocks.push({ kind: 'node', node })
+      }
+    }
+    return { pendingChildren, node: { kind: 'blockquote', paragraphs, children, blocks } }
   }
   if (type === 'toc') {
     return { pendingChildren, node: { kind: 'toc', source: source ?? '[toc]', entries: [] } }
@@ -186,6 +197,7 @@ function readObject(oe: Element, warnings: string[]): { node: MdNode | null; pen
     if (list || tag) {
       const ordered = list ? childByLocalName(list, 'Number') !== null : false
       const item: ListItem = { source, html: textHtml(oe), ordered, children: [] }
+      if (metaValue(oe, 'omk-list-break') === '1') item.breakBefore = true
       // 任务项带 `one:Tag`；位于有序列表中的任务项同时带 `one:List/Number`
       if (tag) item.task = { done: tag.getAttribute('completed') !== 'false' }
       return { pendingChildren, node: { kind: 'list', ordered, items: [item] } }
@@ -235,18 +247,21 @@ function walk(objects: Element[], warnings: string[]): MdNode[] {
 /** 把节点还原为 Markdown 文本。 */
 export function nodesToMarkdown(nodes: MdNode[]): string {
   const blocks: string[] = []
-  const renderList = (items: ListItem[], ordered: boolean, depth: number): string =>
-    items
-      .map((item) => {
-        const indent = ' '.repeat(depth)
-        const itemOrdered = item.ordered ?? ordered
-        const marker = item.task ? (item.task.done ? '- [x] ' : '- [ ] ') : itemOrdered ? '1. ' : '- '
-        const own = `${indent}${marker}${item.source.split('\n').join(`\n${indent}  `)}`
-        // 子列表缩进等于父级缩进 + 父级标记宽度；有序标记 `1. ` 宽 3，无序/任务标记宽 2
-        const childDepth = depth + (itemOrdered && !item.task ? 3 : 2)
-        return item.children.length ? `${own}\n${renderList(item.children, itemOrdered, childDepth)}` : own
-      })
-      .join('\n')
+  const renderList = (items: ListItem[], ordered: boolean, depth: number): string => {
+    const rendered = items.map((item) => {
+      const indent = ' '.repeat(depth)
+      const itemOrdered = item.ordered ?? ordered
+      const marker = item.task ? (item.task.done ? '- [x] ' : '- [ ] ') : itemOrdered ? '1. ' : '- '
+      const own = `${indent}${marker}${item.source.split('\n').join(`\n${indent}  `)}`
+      // 子列表缩进等于父级缩进 + 父级标记宽度；有序标记 `1. ` 宽 3，无序/任务标记宽 2
+      const childDepth = depth + (itemOrdered && !item.task ? 3 : 2)
+      return item.children.length ? `${own}\n${renderList(item.children, itemOrdered, childDepth)}` : own
+    })
+    return rendered.reduce((acc, part, index) => {
+      if (index === 0) return part
+      return `${acc}${items[index]?.breakBefore ? '\n\n' : '\n'}${part}`
+    }, '')
+  }
 
   for (const node of nodes) {
     switch (node.kind) {
@@ -260,8 +275,17 @@ export function nodesToMarkdown(nodes: MdNode[]): string {
         blocks.push(['```' + node.lang, ...node.lines.map((line) => line.source), '```'].join('\n'))
         break
       case 'blockquote': {
-        const parts = node.paragraphs.map((p) => `> ${p.source}`)
-        if (node.children.length) parts.push(nodesToMarkdown(node.children).split('\n').map((line) => `> ${line}`).join('\n'))
+        const content: BlockquoteContent[] = node.blocks ?? [
+          ...node.paragraphs.map((paragraph) => ({ kind: 'paragraph' as const, paragraph })),
+          ...node.children.map((child) => ({ kind: 'node' as const, node: child })),
+        ]
+        const parts = content.map((block) => {
+          const markdown = block.kind === 'paragraph' ? block.paragraph.source : nodesToMarkdown([block.node])
+          return markdown
+            .split('\n')
+            .map((line) => (line ? `> ${line}` : '>'))
+            .join('\n')
+        })
         blocks.push(parts.join('\n'))
         break
       }

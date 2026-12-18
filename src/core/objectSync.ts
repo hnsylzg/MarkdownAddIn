@@ -146,7 +146,15 @@ export function sourcesFromNodes(nodes: MdNode[]): string[] {
           for (const line of node.lines) result.push(line.source)
           break
         case 'blockquote':
-          for (const paragraph of node.paragraphs) result.push(paragraph.source)
+          if (node.blocks) {
+            for (const block of node.blocks) {
+              if (block.kind === 'paragraph') result.push(block.paragraph.source)
+              else visit([block.node])
+            }
+          } else {
+            for (const paragraph of node.paragraphs) result.push(paragraph.source)
+            visit(node.children)
+          }
           break
         case 'list': {
           const visitItems = (items: typeof node.items) => {

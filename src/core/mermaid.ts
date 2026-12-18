@@ -115,8 +115,19 @@ export async function renderMermaidNodes(nodes: MdNode[]): Promise<MdNode[]> {
       if (node.kind === 'mermaid') {
         return node.image ? node : { ...node, image: await renderMermaid(node.source) }
       }
-      if (node.kind === 'blockquote' && node.children.length) {
-        return { ...node, children: await renderMermaidNodes(node.children) }
+      if (node.kind === 'blockquote') {
+        if (node.blocks) {
+          const blocks = await Promise.all(
+            node.blocks.map(async (block) =>
+              block.kind === 'node'
+                ? { ...block, node: (await renderMermaidNodes([block.node]))[0]! }
+                : block,
+            ),
+          )
+          const children = blocks.flatMap((block) => (block.kind === 'node' ? [block.node] : []))
+          return { ...node, blocks, children }
+        }
+        if (node.children.length) return { ...node, children: await renderMermaidNodes(node.children) }
       }
       if (node.kind === 'heading' && node.children.length) {
         return { ...node, children: await renderMermaidNodes(node.children) }

@@ -87,6 +87,8 @@ export interface LayoutTheme {
   }
   columns: {
     singleCell: string
+    /** 嵌套引用每加深一层缩小的宽度（pt），避免子表格撑宽外层引用。 */
+    quoteNestedStep: string
     toc: string
     table: string
   }
@@ -245,7 +247,7 @@ export const BASE_THEME: MarkdownAddInTheme = {
       blockSpacing: { spaceBefore: '', spaceAfter: '' },
       bordersVisible: true,
     },
-    columns: { singleCell: '534.0', toc: '529.0', table: '120.0' },
+    columns: { singleCell: '534.0', quoteNestedStep: '20.0', toc: '529.0', table: '120.0' },
     math: { blockSpacing: { spaceBefore: '', spaceAfter: '', spaceBetween: '' } },
     toc: {
       entrySpacing: { spaceBefore: '', spaceAfter: '', spaceBetween: '' },

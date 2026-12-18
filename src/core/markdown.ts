@@ -14,14 +14,49 @@ import {
   type MarkdownAddInTheme,
 } from './theme'
 import bash from 'shiki/langs/bash.mjs'
+import bat from 'shiki/langs/bat.mjs'
+import c from 'shiki/langs/c.mjs'
+import cmake from 'shiki/langs/cmake.mjs'
+import cpp from 'shiki/langs/cpp.mjs'
+import csharp from 'shiki/langs/csharp.mjs'
 import css from 'shiki/langs/css.mjs'
+import dart from 'shiki/langs/dart.mjs'
+import diff from 'shiki/langs/diff.mjs'
+import dockerfile from 'shiki/langs/dockerfile.mjs'
+import go from 'shiki/langs/go.mjs'
+import graphql from 'shiki/langs/graphql.mjs'
+import groovy from 'shiki/langs/groovy.mjs'
 import htmlLang from 'shiki/langs/html.mjs'
+import ini from 'shiki/langs/ini.mjs'
+import java from 'shiki/langs/java.mjs'
 import javascript from 'shiki/langs/javascript.mjs'
 import json from 'shiki/langs/json.mjs'
+import jsx from 'shiki/langs/jsx.mjs'
+import kotlin from 'shiki/langs/kotlin.mjs'
+import latex from 'shiki/langs/latex.mjs'
+import lua from 'shiki/langs/lua.mjs'
+import makefile from 'shiki/langs/makefile.mjs'
 import markdownLang from 'shiki/langs/markdown.mjs'
+import nginx from 'shiki/langs/nginx.mjs'
+import objectiveC from 'shiki/langs/objective-c.mjs'
+import perl from 'shiki/langs/perl.mjs'
+import php from 'shiki/langs/php.mjs'
+import powershell from 'shiki/langs/powershell.mjs'
+import protobuf from 'shiki/langs/protobuf.mjs'
 import python from 'shiki/langs/python.mjs'
+import r from 'shiki/langs/r.mjs'
+import ruby from 'shiki/langs/ruby.mjs'
+import rust from 'shiki/langs/rust.mjs'
+import scala from 'shiki/langs/scala.mjs'
+import sql from 'shiki/langs/sql.mjs'
+import svelte from 'shiki/langs/svelte.mjs'
+import swift from 'shiki/langs/swift.mjs'
+import toml from 'shiki/langs/toml.mjs'
+import tsx from 'shiki/langs/tsx.mjs'
 import typescript from 'shiki/langs/typescript.mjs'
+import vue from 'shiki/langs/vue.mjs'
 import xmlLang from 'shiki/langs/xml.mjs'
+import yaml from 'shiki/langs/yaml.mjs'
 import { mathjax } from 'mathjax-full/js/mathjax.js'
 import { TeX } from 'mathjax-full/js/input/tex.js'
 import { SerializedMmlVisitor } from 'mathjax-full/js/core/MmlTree/SerializedMmlVisitor.js'
@@ -48,7 +83,7 @@ import 'mathjax-full/js/input/tex/textmacros/TextMacrosConfiguration.js'
 import 'mathjax-full/js/input/tex/unicode/UnicodeConfiguration.js'
 import 'mathjax-full/js/input/tex/verb/VerbConfiguration.js'
 import type { MmlNode } from 'mathjax-full/js/core/MmlTree/MmlNode.js'
-import type { Inline, ListItem, MdNode, TocEntry } from './types'
+import type { BlockquoteContent, Inline, ListItem, MdNode, TocEntry } from './types'
 
 export const INLINE_CODE_STYLE = inlineCodeStyle(DEFAULT_THEME)
 export const INLINE_TT_STYLE = inlineTtStyle(DEFAULT_THEME)
@@ -75,9 +110,29 @@ function htmlTagStyles(theme: MarkdownAddInTheme): Record<string, string> {
 const HTML_TAG_RE = /^<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9-]*)\b[^>]*>$/
 
 function superscriptRule(state: StateInline, silent: boolean): boolean {
-  if (state.src.charCodeAt(state.pos) !== 0x5e /* ^ */) return false
   const start = state.pos
+  if (state.src.charCodeAt(start) !== 0x5e /* ^ */) return false
+  // 脚注引用 [^1] 中被方括号包裹的 ^ 不是上标起始符
+  if (start > 0 && state.src.charCodeAt(start - 1) === 0x5b /* [ */) return false
   const max = state.posMax
+  // ^{...} 形式（花括号内可含空格，支持中文上下标）
+  if (state.src.charCodeAt(start + 1) === 0x7b /* { */) {
+    let close = start + 2
+    while (close < max && state.src.charCodeAt(close) !== 0x0a && state.src.charCodeAt(close) !== 0x7d /* } */) close++
+    if (close >= max || state.src.charCodeAt(close) !== 0x7d || close === start + 2) return false
+    if (silent) {
+      state.pos = close + 1
+      return true
+    }
+    state.push('sup_open', 'sup', 1)
+    state.pos = start + 2
+    state.posMax = close
+    state.md.inline.tokenize(state)
+    state.pos = close + 1
+    state.posMax = max
+    state.push('sup_close', 'sup', -1)
+    return true
+  }
   let pos = start + 1
   if (pos >= max) return false
   while (pos < max) {
@@ -87,7 +142,10 @@ function superscriptRule(state: StateInline, silent: boolean): boolean {
     pos++
   }
   if (pos === start + 1 || pos >= max) return false
-  if (silent) return true
+  if (silent) {
+    state.pos = pos + 1
+    return true
+  }
   state.push('sup_open', 'sup', 1)
   state.pos = start + 1
   state.posMax = pos
@@ -100,9 +158,28 @@ function superscriptRule(state: StateInline, silent: boolean): boolean {
 
 function subscriptRule(state: StateInline, silent: boolean): boolean {
   const start = state.pos
-  if (state.src.charCodeAt(start) !== 0x7e /* ~ */) return false
-  if (state.src.charCodeAt(start + 1) === 0x7e) return false // ~~ 交给删除线规则
+  const marker = state.src.charCodeAt(start)
   const max = state.posMax
+  // _{...} 形式（花括号内可含空格，支持中文下标）
+  if (marker === 0x5f /* _ */ && state.src.charCodeAt(start + 1) === 0x7b /* { */) {
+    let close = start + 2
+    while (close < max && state.src.charCodeAt(close) !== 0x0a && state.src.charCodeAt(close) !== 0x7d /* } */) close++
+    if (close >= max || state.src.charCodeAt(close) !== 0x7d || close === start + 2) return false
+    if (silent) {
+      state.pos = close + 1
+      return true
+    }
+    state.push('sub_open', 'sub', 1)
+    state.pos = start + 2
+    state.posMax = close
+    state.md.inline.tokenize(state)
+    state.pos = close + 1
+    state.posMax = max
+    state.push('sub_close', 'sub', -1)
+    return true
+  }
+  if (marker !== 0x7e /* ~ */) return false
+  if (state.src.charCodeAt(start + 1) === 0x7e) return false // ~~ 交给删除线规则
   let pos = start + 1
   if (pos >= max) return false
   while (pos < max) {
@@ -112,7 +189,10 @@ function subscriptRule(state: StateInline, silent: boolean): boolean {
     pos++
   }
   if (pos === start + 1 || pos >= max) return false
-  if (silent) return true
+  if (silent) {
+    state.pos = pos + 1
+    return true
+  }
   state.push('sub_open', 'sub', 1)
   state.pos = start + 1
   state.posMax = pos
@@ -136,7 +216,10 @@ function markRule(state: StateInline, silent: boolean): boolean {
     }
     if (ch === 0x3d && state.src.charCodeAt(pos + 1) === 0x3d) {
       if (pos === start + 2) return false
-      if (silent) return true
+      if (silent) {
+        state.pos = pos + 2
+        return true
+      }
       state.push('mark_open', 'mark', 1)
       state.pos = start + 2
       state.posMax = pos
@@ -186,7 +269,10 @@ function mathInlineRule(state: StateInline, silent: boolean): boolean {
   if (close < 0) return false
   const content = state.src.slice(start + delimiterLength, close)
   if (content.trim().length === 0) return false
-  if (silent) return true
+  if (silent) {
+    state.pos = close + delimiterLength
+    return true
+  }
   const token = state.push(display ? 'math_inline_display' : 'math_inline', 'math', 0)
   token.content = content
   token.markup = display ? '$$' : '$'
@@ -212,6 +298,7 @@ const ALIASES: Record<string, string> = {
   yml: 'yaml',
   md: 'markdown',
   'c++': 'cpp',
+  golang: 'go',
 }
 
 let highlighterPromise: Promise<HighlighterCore> | null = null
@@ -220,7 +307,52 @@ function getHighlighter(): Promise<HighlighterCore> {
   highlighterPromise ??= createHighlighterCore({
     engine: createJavaScriptRegexEngine(),
     themes: [githubDark],
-    langs: [bash, css, htmlLang, javascript, json, markdownLang, python, typescript, xmlLang],
+    langs: [
+      bash,
+      bat,
+      c,
+      cmake,
+      cpp,
+      csharp,
+      css,
+      dart,
+      diff,
+      dockerfile,
+      go,
+      graphql,
+      groovy,
+      htmlLang,
+      ini,
+      java,
+      javascript,
+      json,
+      jsx,
+      kotlin,
+      latex,
+      lua,
+      makefile,
+      markdownLang,
+      nginx,
+      objectiveC,
+      perl,
+      php,
+      powershell,
+      protobuf,
+      python,
+      r,
+      ruby,
+      rust,
+      scala,
+      sql,
+      svelte,
+      swift,
+      toml,
+      tsx,
+      typescript,
+      vue,
+      xmlLang,
+      yaml,
+    ],
   })
   return highlighterPromise
 }
@@ -432,26 +564,47 @@ interface BlockResult {
 
 const headingLevel = (tag: string): number => Number(tag.slice(1))
 
+/** 去掉源码行前面 `depth` 层块引用标记（`>`），用于引用块内子块的 omk-source。 */
+function stripBlockquoteMarkers(text: string, depth: number): string {
+  if (depth <= 0) return text
+  return text
+    .split('\n')
+    .map((line) => {
+      let value = line
+      for (let level = 0; level < depth; level++) value = value.replace(/^\s{0,3}>[ \t]?/, '')
+      return value
+    })
+    .join('\n')
+}
+
 async function readBlocks(
   tokens: Token[],
   start: number,
   endType: string,
   theme: MarkdownAddInTheme = DEFAULT_THEME,
+  quoteDepth = 0,
 ): Promise<{ nodes: MdNode[]; next: number }> {
   const nodes: MdNode[] = []
   let i = start
   while (i < tokens.length && tokens[i].type !== endType) {
-    const result = await readBlock(tokens, i, theme)
+    const result = await readBlock(tokens, i, theme, quoteDepth)
     if (result.node) nodes.push(result.node)
     i = result.next
   }
   return { nodes, next: Math.min(i + 1, tokens.length) }
 }
 
-async function readBlock(tokens: Token[], i: number, theme: MarkdownAddInTheme = DEFAULT_THEME): Promise<BlockResult> {
+async function readBlock(
+  tokens: Token[],
+  i: number,
+  theme: MarkdownAddInTheme = DEFAULT_THEME,
+  quoteDepth = 0,
+): Promise<BlockResult> {
   const token = tokens[i]
-  const sourceOf = (t: Token) =>
-    t.map ? state.lines.slice(t.map[0], t.map[1]).join('\n').replace(/\s+$/, '') : t.content
+  const sourceOf = (t: Token) => {
+    const raw = t.map ? state.lines.slice(t.map[0], t.map[1]).join('\n').replace(/\s+$/, '') : t.content
+    return quoteDepth > 0 ? stripBlockquoteMarkers(raw, quoteDepth) : raw
+  }
 
   switch (token.type) {
     case 'heading_open': {
@@ -513,15 +666,32 @@ async function readBlock(tokens: Token[], i: number, theme: MarkdownAddInTheme =
       }
     }
     case 'blockquote_open': {
-      const { nodes, next } = await readBlocks(tokens, i + 1, 'blockquote_close', theme)
+      const { nodes, next } = await readBlocks(tokens, i + 1, 'blockquote_close', theme, quoteDepth + 1)
       // sample 中引用段落的 omk-source 不带 `> ` 前缀；其余块保留层级
-      const paragraphs = nodes.flatMap((node) => (node.kind === 'paragraph' ? [{ source: node.text, html: node.html }] : []))
-      const children = nodes.filter((node) => node.kind !== 'paragraph')
-      return { node: { kind: 'blockquote', paragraphs, children }, next }
+      const paragraphs: Inline[] = []
+      const children: MdNode[] = []
+      const blocks: BlockquoteContent[] = []
+      for (const node of nodes) {
+        if (node.kind === 'paragraph') {
+          const paragraph = { source: node.text, html: node.html }
+          paragraphs.push(paragraph)
+          blocks.push({ kind: 'paragraph', paragraph })
+        } else {
+          children.push(node)
+          blocks.push({ kind: 'node', node })
+        }
+      }
+      return { node: { kind: 'blockquote', paragraphs, children, blocks }, next }
     }
     case 'bullet_list_open':
     case 'ordered_list_open': {
-      const { nodes, next } = await readList(tokens, i, token.type === 'ordered_list_open', theme)
+      const { nodes, next } = await readList(tokens, i, token.type === 'ordered_list_open', theme, quoteDepth)
+      const map = token.map
+      const previousLine = map && map[0] > 0 ? (state.lines[map[0] - 1] ?? '') : ''
+      const previousPlain = quoteDepth > 0 ? stripBlockquoteMarkers(previousLine, quoteDepth) : previousLine
+      if (nodes.kind === 'list' && nodes.items[0] && map && map[0] > 0 && previousPlain.trim() === '') {
+        nodes.items[0].breakBefore = true
+      }
       return { node: nodes, next }
     }
     case 'table_open': {
@@ -599,6 +769,7 @@ async function readList(
   open: number,
   ordered: boolean,
   theme: MarkdownAddInTheme = DEFAULT_THEME,
+  quoteDepth = 0,
 ): Promise<{ nodes: MdNode; next: number }> {
   const close = ordered ? 'ordered_list_close' : 'bullet_list_close'
   const items: ListItem[] = []
@@ -608,7 +779,7 @@ async function readList(
       i++
       continue
     }
-    const { nodes, next } = await readBlocks(tokens, i + 1, 'list_item_close', theme)
+    const { nodes, next } = await readBlocks(tokens, i + 1, 'list_item_close', theme, quoteDepth)
     const first = nodes[0]
     const item: ListItem = { source: '', html: '', ordered, children: [] }
     // sample 中列表项的 omk-source 不含 `- `、`1. ` 等标记，标记由 one:List 还原
@@ -620,8 +791,11 @@ async function readList(
       item.html = task ? await renderInline(markdownInline(text), theme) : first.html
       if (task) item.task = { done: task.done }
     }
-    const nested = nodes.find((node) => node.kind === 'list')
-    if (nested?.kind === 'list') item.children = nested.items
+    // 同一列表项内可能连续出现多个子列表（如无序列表后紧跟有序列表），全部保留
+    const nestedLists = nodes.filter(
+      (node): node is Extract<MdNode, { kind: 'list' }> => node.kind === 'list',
+    )
+    if (nestedLists.length > 0) item.children = nestedLists.flatMap((list) => list.items)
     items.push(item)
     i = next
   }
@@ -702,6 +876,29 @@ function applyTocEntries(nodes: MdNode[], entries: TocEntry[]): void {
 // readBlock 通过闭包外的 state 取原始行，保证 source 与输入逐字一致
 const state = { lines: [] as string[] }
 
+/**
+ * 脚注定义 `[^1]: 文本` 会被 markdown-it 当成链接引用定义吞掉。
+ * 这里只对代码围栏外的脚注定义行首 `[` 做转义，让它作为普通段落保留下来；
+ * `state.lines` 仍保存原始行，因此 omk-source 往返不受影响。
+ */
+function escapeFootnoteDefinitions(body: string): string {
+  const lines = body.split('\n')
+  let fence: string | null = null
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    const fenceMatch = /^\s{0,3}(`{3,}|~{3,})/.exec(line)
+    if (fenceMatch) {
+      const marker = fenceMatch[1]![0]!
+      if (fence === null) fence = marker
+      else if (fence === marker) fence = null
+      continue
+    }
+    if (fence !== null) continue
+    if (/^\[\^[^\]\n]+\]:/.test(line)) lines[i] = `\\${line}`
+  }
+  return lines.join('\n')
+}
+
 /** Markdown → 节点模型。代码高亮与公式转换是异步的。 */
 export async function markdownToNodes(markdown: string, theme: MarkdownAddInTheme = DEFAULT_THEME): Promise<MdNode[]> {
   const normalized = markdown.replace(/\r\n/g, '\n')
@@ -714,7 +911,7 @@ export async function markdownToNodes(markdown: string, theme: MarkdownAddInThem
     : normalized
   state.lines = body.split('\n')
   const md = createMarkdownIt()
-  const { nodes } = await readBlocks(md.parse(body, {}), 0, '__end__', theme)
+  const { nodes } = await readBlocks(md.parse(escapeFootnoteDefinitions(body), {}), 0, '__end__', theme)
   if (frontMatter) nodes.unshift({ kind: 'frontmatter', source: frontMatter })
   const headings: Array<{ level: number; text: string }> = []
   collectHeadings(nodes, headings)
@@ -747,8 +944,19 @@ export function nodesToPreviewHtml(nodes: MdNode[]): string {
           return `<h${node.level}>${mathForPreview(node.html)}</h${node.level}>`
         case 'code':
           return `<pre data-lang="${escapeHtml(node.lang)}">${node.lines.map((line) => `${line.html}\n`).join('')}</pre>`
-        case 'blockquote':
-          return `<blockquote>${node.paragraphs.map((p) => `<p>${mathForPreview(p.html)}</p>`).join('')}${nodesToPreviewHtml(node.children)}</blockquote>`
+        case 'blockquote': {
+          const content: BlockquoteContent[] = node.blocks ?? [
+            ...node.paragraphs.map((paragraph) => ({ kind: 'paragraph' as const, paragraph })),
+            ...node.children.map((child) => ({ kind: 'node' as const, node: child })),
+          ]
+          return `<blockquote>${content
+            .map((block) =>
+              block.kind === 'paragraph'
+                ? `<p>${mathForPreview(block.paragraph.html)}</p>`
+                : nodesToPreviewHtml([block.node]),
+            )
+            .join('')}</blockquote>`
+        }
         case 'toc': {
           const renderEntries = (entries: TocEntry[]): string =>
             `<ul>${entries

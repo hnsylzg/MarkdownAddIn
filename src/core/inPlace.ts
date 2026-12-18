@@ -8,7 +8,7 @@
  * 复用 src/core/ 中的 Markdown 解析、OneNote XML 构建、同步锚点与还原逻辑。
  * 纯函数只处理 XML 字符串，由加载项通过隐藏 WebView2 调用后经 COM 写回。
  */
-import { markdownToNodes } from './markdown'
+import { escapeHtml, markdownToNodes } from './markdown'
 import { renderMermaidNodes } from './mermaid'
 import { bodyStyle } from './theme'
 import {
@@ -340,9 +340,12 @@ function createSourceOe(doc: Document, text: string, styleIndex: number): Elemen
   oe.setAttribute('alignment', 'left')
   oe.setAttribute('quickStyleIndex', String(styleIndex))
   oe.setAttribute('style', SOURCE_STYLE)
+  // one:T 的内容是 OneNote 会按 HTML 解析的富文本；源码里的 < > & 必须先转义，
+  // 否则 XML/HTML 标签会被 OneNote 吃掉、实体（如 &amp;）会被解码。
+  const html = escapeHtml(text)
   const run = doc.createElementNS(ONE_NS, 'one:T')
-  if (text.includes(']]>')) run.appendChild(doc.createTextNode(text))
-  else run.appendChild(doc.createCDATASection(text))
+  if (html.includes(']]>')) run.appendChild(doc.createTextNode(html))
+  else run.appendChild(doc.createCDATASection(html))
   oe.appendChild(run)
   return oe
 }

@@ -18,6 +18,12 @@
 
   <ItemGroup>
     <Reference Include="Microsoft.CSharp" />
+    <Reference Include="PresentationCore">
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="WindowsBase">
+      <Private>false</Private>
+    </Reference>
     <Reference Include="Microsoft.Office.Interop.OneNote">
       <HintPath>lib\Microsoft.Office.Interop.OneNote.dll</HintPath>
       <EmbedInteropTypes>false</EmbedInteropTypes>

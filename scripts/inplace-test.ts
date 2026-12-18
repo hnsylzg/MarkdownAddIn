@@ -489,4 +489,40 @@ assert.equal(
 assert.equal(parse(importedFromEmptySection.xml).documentElement.getAttribute('name'), '空分区导入', '空分区导入页面标题不一致')
 console.log('导入 Markdown 生成新页内容与导出 Markdown 通过')
 
+// 12) 源码行中的 XML/HTML 标签与实体：one:T 按 HTML 解析，源码必须转义后再写入
+const xmlCodeSource = [
+  '```xml',
+  '<root>',
+  '  <item id="1" name="中文 & 符号">value &amp; more</item>',
+  '  <empty />',
+  '',
+  '</root>',
+  '```',
+].join('\n')
+const xmlCodeLines = xmlCodeSource.split('\n')
+const escapeSourceLine = (line: string) =>
+  line.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+const xmlPlainPage = plainPageXml(xmlCodeLines.map(escapeSourceLine))
+const xmlRendered = await runInPlaceConversion({ action: 'renderAll', pageXml: xmlPlainPage }, parse)
+assert.equal(parseOneNotePage(xmlRendered.xml, parse).markdown, xmlCodeSource, 'XML 代码块渲染后 Markdown 不一致')
+const xmlReadback = simulateReadback(xmlRendered.xml)
+const xmlRestored = await runInPlaceConversion({ action: 'restoreAll', pageXml: xmlReadback }, parse)
+// 模拟 OneNote 将 one:T 的 CDATA 当作 HTML 解析后展示的文本；未转义的 XML 标签会被解析掉
+const oneNoteVisibleLines = Array.from(parse(xmlRestored.xml).documentElement.getElementsByTagNameNS(ONE, 'OE'))
+  .filter((oe) => !isInsideTitle(oe))
+  .map((oe) => {
+    const html = Array.from(oe.children).find((child) => child.localName === 'T')?.textContent ?? ''
+    const div = dom.window.document.createElement('div')
+    div.innerHTML = html
+    return (div.textContent ?? '').replace(/ /g, ' ')
+  })
+assert.deepEqual(oneNoteVisibleLines, xmlCodeLines, '还原后的源码行被 OneNote 当成 HTML 解析，XML/HTML 标签与实体丢失')
+const xmlRerendered = await runInPlaceConversion({ action: 'renderAll', pageXml: xmlRestored.xml }, parse)
+assert.equal(
+  parseOneNotePage(xmlRerendered.xml, parse).markdown,
+  xmlCodeSource,
+  '还原后的 XML 代码块再次整页转换不一致',
+)
+console.log('源码还原时 HTML/XML 特殊字符转义通过')
+
 console.log('全部原地转换用例通过')

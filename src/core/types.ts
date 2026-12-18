@@ -15,11 +15,18 @@ export interface ListItem {
   html: string
   /** 本项自身的标记类型；混排的有序/无序/任务列表按项分别记录。 */
   ordered?: boolean
+  /** 该项是独立列表块的第一项，且源码中前面有空行（用于还原列表间的空行）。 */
+  breakBefore?: boolean
   /** 存在时表示任务项，对应 `<one:Tag index="0" completed="..."/>`。 */
   task?: { done: boolean }
   /** 嵌套子项，对应 `<one:OEChildren>`。 */
   children: ListItem[]
 }
+
+/** 引用块内按源码顺序排列的内容块。 */
+export type BlockquoteContent =
+  | { kind: 'paragraph'; paragraph: Inline }
+  | { kind: 'node'; node: MdNode }
 
 /** `[toc]` 目录条目：按标题层级嵌套。 */
 export interface TocEntry {
@@ -65,6 +72,8 @@ export type MdNode =
       paragraphs: Inline[]
       /** 引用块内的列表、代码块等子块；段落放在 `paragraphs` 中。 */
       children: MdNode[]
+      /** 与源码顺序一致的引用内容块（段落与子块交错时的真实顺序）。 */
+      blocks?: BlockquoteContent[]
     }
   | {
       kind: 'toc'
