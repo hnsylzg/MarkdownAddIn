@@ -432,6 +432,19 @@ const starMathHtml = starMathNodes[0]?.kind === 'paragraph' ? starMathNodes[0].h
 assert.ok(!starMathHtml.includes('<em>'), '公式内容中的 * 不应被当成强调语法')
 assert.ok(starMathHtml.includes('[if mathML]'), '包含 * 的行内公式仍应正常生成 MathML')
 
+// 行内公式前后紧邻文字（包括数字）时仍应识别为公式
+const adjacentMathNodes = await markdownToNodes('前$E=mc^2$5后')
+const adjacentMathHtml = adjacentMathNodes[0]?.kind === 'paragraph' ? adjacentMathNodes[0].html : ''
+assert.ok(adjacentMathHtml.includes('前') && adjacentMathHtml.includes('mathML') && adjacentMathHtml.endsWith('5后'), '公式后紧邻数字时不应破坏公式解析')
+const adjacentMathPairNodes = await markdownToNodes('1$\\LaTeX$11,H$\\_2$1O')
+const adjacentMathPairHtml = adjacentMathPairNodes[0]?.kind === 'paragraph' ? adjacentMathPairNodes[0].html : ''
+assert.equal(adjacentMathPairHtml.match(/\[if mathML\]/g)?.length, 2, '前后插入文字/数字后的两个行内公式都应解析')
+for (const currency of ['价格 $5 和 $10', '$ 5 和 $10', '$5 和 $.50']) {
+  const currencyNodes = await markdownToNodes(currency)
+  const currencyHtml = currencyNodes[0]?.kind === 'paragraph' ? currencyNodes[0].html : ''
+  assert.ok(!currencyHtml.includes('mathML'), `${currency} 金额写法不应被误识别为行内公式`)
+}
+
 // 4. 四级嵌套列表：无序/有序/任务标记混排
 const deepList = [
   '# 深层列表',
@@ -962,5 +975,17 @@ assert.ok(baseXml.includes('<one:List>') && baseXml.includes('<one:Tag '), '底�
 assert.ok(baseXml.includes('[if mathML]'), '底层主题仍需保留公式 MathML 结构')
 assert.ok(baseXml.includes(TOC_PLACEHOLDER), '底层主题仍需保留目录链接占位')
 console.log('底层主题最小外观: 通过')
+
+// omk-font 的 JSON 只能经过一次 XML 属性转义，其他读取该元数据的插件（如 OneMark）会直接按 JSON 解析
+{
+  const fontXml = buildPageXml(await markdownToNodes('x'), { pageId, name: 'font-meta-test' })
+  assert.ok(fontXml.includes('name="omk-font" content="{&quot;fontSize&quot;'), 'omk-font 在 XML 中应使用单次 &quot; 转义')
+  assert.ok(!fontXml.includes('&amp;quot;'), 'omk-font 不应被二次转义成 &amp;quot;')
+  const fontDoc = parse(fontXml)
+  const meta = Array.from(fontDoc.getElementsByTagName('*')).find(
+    (el) => el.localName === 'Meta' && el.getAttribute('name') === 'omk-font',
+  )
+  assert.equal(JSON.parse(meta?.getAttribute('content') ?? '{}').fontSize, '11pt', 'omk-font 解析后的 content 应是合法 JSON')
+}
 
 console.log('全部复杂用例通过')

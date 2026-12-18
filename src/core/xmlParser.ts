@@ -1,3 +1,12 @@
+import { analyzeInlineMarkdown } from './markdown'
+import { convertOneNoteRichHtmlToMarkdown, restoreKbdTags } from './richText'
+import {
+  escapeMarkdownInlineText,
+  extractTextFromOneNoteHtml,
+  isSourceLineOe,
+  normalizeCodeLine,
+  normalizeInlineText,
+} from './textEdit'
 import type { BlockquoteContent, Inline, ListItem, ListItemBlock, MdNode } from './types'
 import { ONE_NAMESPACE } from './types'
 
@@ -53,12 +62,14 @@ function serialize(node: Node): string {
   return new Serializer().serializeToString(node)
 }
 
-/** `one:T` 的原始内容：CDATA 取原文，普通节点序列化为 XML。 */
+/** `one:T` 的原始内容：CDATA 取原文，普通节点序列化为 XML；存在多个 T 时按顺序拼接。 */
 function textHtml(object: Element): string {
-  const text = childByLocalName(object, 'T')
-  if (!text) return ''
-  return Array.from(text.childNodes)
-    .map((node) => (node.nodeType === TEXT_NODE || node.nodeType === CDATA_SECTION_NODE ? node.nodeValue ?? '' : serialize(node)))
+  return childrenByLocalName(object, 'T')
+    .map((text) =>
+      Array.from(text.childNodes)
+        .map((node) => (node.nodeType === TEXT_NODE || node.nodeType === CDATA_SECTION_NODE ? node.nodeValue ?? '' : serialize(node)))
+        .join(''),
+    )
     .join('')
 }
 
@@ -76,8 +87,86 @@ function tableCellObjects(container: Element): Element[] {
   return children ? childrenByLocalName(children, 'OE') : []
 }
 
-function toInline(oe: Element): Inline {
-  return { source: metaValue(oe, 'omk-source') ?? '', html: textHtml(oe) }
+/**
+ * 比较 `omk-source` 预期显示的文本与 OneNote 中实际的 `one:T` 文本：
+ * - 未改动：原样返回 source，保证 Markdown 写法不丢失；
+ * - 纯文本修改：返回转义后的新文本；
+ * - 富文本修改：按 OneNote 样式/内容尽力反推 Markdown，尽量保存用户修改。
+ */
+function reconcileInlineSource(source: string, html: string, options: { implicitBold?: boolean } = {}): string {
+  const analysis = analyzeInlineMarkdown(source)
+  if (!analysis.comparable) return source
+  const actualRaw = extractTextFromOneNoteHtml(html)
+  if (normalizeInlineText(actualRaw) === normalizeInlineText(analysis.visibleText)) return source
+  // 多段落列表项源码（\n\n）整体重写会丢段落边界，暂按富文本处理
+  if (analysis.plainOnly && !/\n\s*\n/.test(source)) {
+    return escapeMarkdownInlineText(actualRaw.replace(/^\s+|\s+$/g, ''))
+  }
+  // 富文本变化一律尽力回写：即使包含 <kbd> 内部文字变化、硬换行、标题显式粗体等
+  // 无法完全保持原语法的情况，也优先保存用户修改后的内容，而不是保留旧源码并回退。
+  const converted = convertOneNoteRichHtmlToMarkdown(html, {
+    implicitBold: options.implicitBold,
+    sourceLinks: analysis.linkHrefs,
+    sourceMath: analysis.mathTokens,
+  })
+  const kbd = restoreKbdTags(converted, analysis.kbdTexts)
+  return kbd.complete ? kbd.markdown : converted
+}
+
+/** 标题：保留 ATX/Setext 标记，只对标题正文做文本回写。 */
+function reconcileHeadingSource(source: string, html: string): string {
+  const normalized = source.replace(/\r\n?/g, '\n')
+  let prefix = ''
+  let content = ''
+  let suffix = ''
+  const atx = /^(#{1,6})([ \t]+)([\s\S]*)$/.exec(normalized)
+  if (atx) {
+    prefix = `${atx[1]}${atx[2]}`
+    let rest = atx[3] ?? ''
+    const closing = /([ \t]+#+[ \t]*)$/.exec(rest)
+    if (closing) {
+      suffix = closing[0]
+      rest = rest.slice(0, rest.length - suffix.length)
+    }
+    content = rest
+  } else {
+    const lines = normalized.split('\n')
+    const last = lines[lines.length - 1] ?? ''
+    if (lines.length > 1 && /^[ \t]*(?:=+|-+)[ \t]*$/.test(last)) {
+      content = lines.slice(0, -1).join('\n')
+      suffix = `\n${last}`
+    } else {
+      return source
+    }
+  }
+  return `${prefix}${reconcileInlineSource(content, html, { implicitBold: true })}${suffix}`
+}
+
+function readInline(oe: Element, options: { implicitBold?: boolean } = {}): Inline {
+  const source = metaValue(oe, 'omk-source') ?? ''
+  const html = textHtml(oe)
+  return { source: reconcileInlineSource(source, html, options), html }
+}
+
+function readCodeLine(oe: Element): Inline {
+  const source = metaValue(oe, 'omk-source') ?? ''
+  const html = textHtml(oe)
+  const actual = extractTextFromOneNoteHtml(html).replace(/\n+$/, '')
+  return { source: normalizeCodeLine(actual) === normalizeCodeLine(source) ? source : actual, html }
+}
+
+/** 表格单元格：优先读已有 omk-source 的 OE；OneNote 中新增的单元格没有 source，取实际文本作为新内容。 */
+function readTableCell(cell: Element, options: { implicitBold?: boolean } = {}): Inline {
+  const first = sourceObjects(cell)[0]
+  if (first) return readInline(first, options)
+  const children = childByLocalName(cell, 'OEChildren')
+  const candidate =
+    children &&
+    childrenByLocalName(children, 'OE').find((oe) => extractTextFromOneNoteHtml(textHtml(oe)).trim() !== '')
+  if (!candidate) return { source: '', html: '' }
+  const html = textHtml(candidate)
+  const actual = extractTextFromOneNoteHtml(html).replace(/^\s+|\s+$/g, '')
+  return { source: escapeMarkdownInlineText(actual), html }
 }
 
 function parseImageSource(source: string): { src: string; alt: string; title?: string } {
@@ -90,6 +179,16 @@ function parseImageSource(source: string): { src: string; alt: string; title?: s
 
 type List = Extract<MdNode, { kind: 'list' }>
 const isList = (node: MdNode): node is List => node.kind === 'list'
+
+interface ListItemOrigin {
+  /** 在原有序列表中的 0 基位置。 */
+  index: number
+  /** 原有序列表的起始编号。 */
+  start: number
+}
+
+/** 只存在于解析阶段的列表位置元数据；用于检测 OneNote 中对列表项的新增/删除/重排。 */
+const listItemOrigins = new WeakMap<ListItem, ListItemOrigin>()
 
 /**
  * 读取一个 `one:OE`，返回它产生的块（可能为空）以及需要继续向下处理的子 OE。
@@ -106,7 +205,7 @@ function readObject(oe: Element, warnings: string[]): { node: MdNode | null; pen
   if (type === 'list') return { node: null, pendingChildren }
   if (type?.startsWith('code-')) {
     // 只读取单格表格内的代码行；直接挂在代码块 OE 下的 OEChildren 是后续列表等块，不是代码内容
-    const lines = tableCellObjects(oe).map(toInline)
+    const lines = tableCellObjects(oe).map(readCodeLine)
     if (lines.length === 0) warnings.push(`空代码块：${type}`)
     return { pendingChildren, node: { kind: 'code', lang: type.slice('code-'.length), lines } }
   }
@@ -178,37 +277,69 @@ function readObject(oe: Element, warnings: string[]): { node: MdNode | null; pen
 
   const table = childByLocalName(oe, 'Table')
   if (table && source === null) {
-    const rows = childrenByLocalName(table, 'Row').map((row) =>
-      childrenByLocalName(row, 'Cell').map((cell) => {
-        const first = sourceObjects(cell)[0]
-        return first ? toInline(first) : { source: '', html: '' }
-      }),
+    const rows = childrenByLocalName(table, 'Row').map((row, rowIndex) =>
+      childrenByLocalName(row, 'Cell').map((cell) =>
+        readTableCell(cell, { implicitBold: rowIndex === 0 }),
+      ),
     )
     return { pendingChildren, node: { kind: 'table', rows } }
   }
 
   if (type?.startsWith('heading-')) {
     const level = Number(type.slice('heading-'.length))
+    const html = textHtml(oe)
+    const updatedSource = reconcileHeadingSource(source ?? '', html)
     return {
       pendingChildren,
-      node: { kind: 'heading', level: Number.isFinite(level) ? level : 1, source: source ?? '', html: textHtml(oe), children: [] },
+      node: { kind: 'heading', level: Number.isFinite(level) ? level : 1, source: updatedSource, html, children: [] },
     }
   }
 
   if (source !== null) {
+    const html = textHtml(oe)
+    const updatedSource = reconcileInlineSource(source, html)
     const list = childByLocalName(oe, 'List')
     const tag = childByLocalName(oe, 'Tag')
     if (list || tag) {
       const ordered = list ? childByLocalName(list, 'Number') !== null : false
-      const item: ListItem = { source, html: textHtml(oe), ordered }
+      const item: ListItem = { source: updatedSource, html, ordered }
       const marker = metaValue(oe, 'omk-list-marker')
-      if (ordered && marker) item.marker = marker
+      if (ordered && marker) {
+        item.marker = marker
+        const rawIndex = metaValue(oe, 'omk-list-index')
+        const rawStart = metaValue(oe, 'omk-list-start')
+        const index = rawIndex === null ? Number.NaN : Number(rawIndex)
+        const start = rawStart === null ? Number.NaN : Number(rawStart)
+        if (Number.isInteger(index) && index >= 0 && Number.isFinite(start)) {
+          listItemOrigins.set(item, { index, start })
+        }
+      }
       if (metaValue(oe, 'omk-list-break') === '1') item.breakBefore = true
       // 任务项带 `one:Tag`；位于有序列表中的任务项同时带 `one:List/Number`
       if (tag) item.task = { done: tag.getAttribute('completed') !== 'false' }
       return { pendingChildren, node: { kind: 'list', ordered, items: [item] } }
     }
-    return { pendingChildren, node: { kind: 'paragraph', source, text: source, html: textHtml(oe) } }
+    return { pendingChildren, node: { kind: 'paragraph', source: updatedSource, text: updatedSource, html } }
+  }
+
+  // 用户在 OneNote 中新增的普通行（没有 omk-source / omk-type）：
+  // 按 OneMark 的模型视为未转换源码行，保留原始 Markdown 文本，不做转义/不自动当渲染段落；
+  // 只有带 List/Tag 的新增项仍按新增渲染列表项处理。
+  if (type === null && !isSourceLineOe(oe)) {
+    const html = textHtml(oe)
+    const actual = extractTextFromOneNoteHtml(html).replace(/\r\n?/g, '\n')
+    if (actual.trim()) {
+      const list = childByLocalName(oe, 'List')
+      const tag = childByLocalName(oe, 'Tag')
+      if (list || tag) {
+        const escaped = escapeMarkdownInlineText(actual.replace(/^\s+|\s+$/g, ''))
+        const ordered = list ? childByLocalName(list, 'Number') !== null : false
+        const item: ListItem = { source: escaped, html, ordered }
+        if (tag) item.task = { done: tag.getAttribute('completed') !== 'false' }
+        return { pendingChildren, node: { kind: 'list', ordered, items: [item] } }
+      }
+      return { pendingChildren, node: { kind: 'paragraph', source: actual, text: actual, html } }
+    }
   }
 
   // 无源码的 OE（页面标题、未知容器）不产生块，只继续处理其子节点
@@ -257,10 +388,66 @@ function walk(objects: Element[], warnings: string[]): MdNode[] {
   return nodes
 }
 
+/**
+ * 计算列表项最终使用的编号标记：
+ * - 列表结构未变（或旧页面没有位置元数据）时保留每项原始 marker，维持源码写法；
+ * - 检测到新增/删除/重排后，从原起始编号按当前顺序重新生成编号。
+ */
+function orderedMarkers(items: ListItem[], fallbackOrdered: boolean): Map<ListItem, string> {
+  const result = new Map<ListItem, string>()
+  let index = 0
+  while (index < items.length) {
+    const first = items[index]!
+    if (!(first.ordered ?? fallbackOrdered) || first.task) {
+      index++
+      continue
+    }
+    let end = index
+    while (end < items.length) {
+      const current = items[end]!
+      if (!(current.ordered ?? fallbackOrdered) || current.task) break
+      end++
+    }
+    const run = items.slice(index, end)
+    const allLegacy = run.every((item) => item.marker !== undefined && !listItemOrigins.has(item))
+    let valid = allLegacy
+    if (!allLegacy) {
+      valid = true
+      let expected = 0
+      for (const item of run) {
+        const origin = listItemOrigins.get(item)
+        if (!item.marker || !origin) {
+          valid = false
+          break
+        }
+        if (origin.index === 0) expected = 0
+        if (origin.index !== expected) {
+          valid = false
+          break
+        }
+        expected++
+      }
+    }
+    if (valid) {
+      for (const item of run) if (item.marker) result.set(item, item.marker)
+    } else {
+      const withOrigin = run.find((item) => listItemOrigins.has(item))
+      const firstMarker = run.find((item) => item.marker !== undefined)?.marker
+      const markerMatch = firstMarker ? /^(\d+)([.)])$/.exec(firstMarker) : null
+      const start = (withOrigin && listItemOrigins.get(withOrigin)!.start) ?? (markerMatch ? Number(markerMatch[1]) : 1)
+      const delimiter = markerMatch?.[2] ?? '.'
+      run.forEach((item, position) => result.set(item, `${start + position}${delimiter}`))
+    }
+    index = end
+  }
+  return result
+}
+
 /** 把节点还原为 Markdown 文本。 */
 export function nodesToMarkdown(nodes: MdNode[]): string {
   const blocks: string[] = []
   const renderList = (items: ListItem[], ordered: boolean, depth: number): string => {
+    const markers = orderedMarkers(items, ordered)
     const rendered = items.map((item) => {
       const indent = ' '.repeat(depth)
       const itemOrdered = item.ordered ?? ordered
@@ -269,7 +456,7 @@ export function nodesToMarkdown(nodes: MdNode[]): string {
           ? '- [x] '
           : '- [ ] '
         : itemOrdered
-          ? `${item.marker ?? '1.'} `
+          ? `${markers.get(item) ?? item.marker ?? '1.'} `
           : '- '
       // 子列表/续行缩进等于父级缩进 + 父级标记宽度；有序标记 `1. ` 宽 3，无序/任务标记宽 2
       const childDepth = depth + (itemOrdered && !item.task ? 3 : 2)

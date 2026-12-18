@@ -24,7 +24,7 @@ function sourceOes(lines: string[]): string {
   return lines
     .map(
       (line, index) =>
-        `<one:OE objectID="{11111111-1111-4111-8111-111111111111}{${10 + index}}{B0}" alignment="left" quickStyleIndex="1"><one:T><![CDATA[${line}]]></one:T></one:OE>`,
+        `<one:OE objectID="{11111111-1111-4111-8111-111111111111}{${10 + index}}{B0}" alignment="left" quickStyleIndex="1" style="line-height:16pt;font-family:'Microsoft YaHei'; font-size:11.0pt"><one:T><![CDATA[${line}]]></one:T></one:OE>`,
     )
     .join('')
 }

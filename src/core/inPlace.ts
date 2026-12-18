@@ -10,16 +10,15 @@
  */
 import { escapeHtml, markdownToNodes } from './markdown'
 import { renderMermaidNodes } from './mermaid'
-import { bodyStyle } from './theme'
 import {
   buildOutlineChildrenXml,
   buildPageXml,
-  DEFAULT_THEME,
   QUICK_STYLE_NAMES,
   QS,
   quickStyleDefAttributes,
 } from './xmlBuilder'
 import { createSyncPlan } from './objectSync'
+import { SOURCE_LINE_STYLE } from './textEdit'
 import { browserParse, metaValue, parseOneNotePage, type ParseXml } from './xmlParser'
 import { ONE_NAMESPACE, type MdNode } from './types'
 
@@ -252,6 +251,7 @@ function extractPageSource(pageXml: string, parse: ParseXml): string {
   }
   for (const outline of outlines) {
     for (const oe of bodyOesOfOutline(outline)) {
+      // 已渲染内容走 parseOneNotePage；其余没有渲染元数据的行都保持为未转换源码行（包括用户在 OneNote 中新建的行）。
       if (isRenderedElement(oe)) {
         const markdown = markdownFromSingleOe(oe, parse)
         const mdLines = sourceLines(markdown)
@@ -276,7 +276,7 @@ function sourceLines(source: string): string[] {
   return source.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
 }
 
-const SOURCE_STYLE = bodyStyle(DEFAULT_THEME).replace(/\s*\n\s*/g, ' ')
+const SOURCE_STYLE = SOURCE_LINE_STYLE
 
 /**
  * OneNote 读回页面时会压缩并重排 `QuickStyleDef` 的索引（例如只剩 PageTitle + h1 时 h1 就是 index=1）。
@@ -340,6 +340,10 @@ function createSourceOe(doc: Document, text: string, styleIndex: number): Elemen
   oe.setAttribute('alignment', 'left')
   oe.setAttribute('quickStyleIndex', String(styleIndex))
   oe.setAttribute('style', SOURCE_STYLE)
+  const mark = doc.createElementNS(ONE_NS, 'one:Meta')
+  mark.setAttribute('name', 'omk-raw-line')
+  mark.setAttribute('content', '1')
+  oe.appendChild(mark)
   // one:T 的内容是 OneNote 会按 HTML 解析的富文本；源码里的 < > & 必须先转义，
   // 否则 XML/HTML 标签会被 OneNote 吃掉、实体（如 &amp;）会被解码。
   const html = escapeHtml(text)

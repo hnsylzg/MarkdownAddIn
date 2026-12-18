@@ -234,7 +234,11 @@ function meta(name: string, content: string): string {
 }
 
 function textRun(html: string): string {
-  return html ? `<one:T>${cdata(html)}</one:T>` : ''
+  if (!html) return ''
+  // OneNote 会忽略 one:T 中的 <br> / <br/> 标签，只把字面换行转换为换行；
+  // 因此写入前把换行标签统一转换为字面换行（预览 HTML 仍保留 <br/>）。
+  const oneNoteHtml = html.replace(/<br\s*\/?>/gi, '\n')
+  return `<one:T>${cdata(oneNoteHtml)}</one:T>`
 }
 
 function objectAttrs(ids: ObjectIds, omkSource?: string, anchor?: { role: StructureRole; source: string }): string {
@@ -377,6 +381,11 @@ function headingXml(
   )
 }
 
+function markerStartNumber(marker: string | undefined): number {
+  const match = /^(\d+)[.)]$/.exec(marker ?? '')
+  return match ? Number(match[1]) : 1
+}
+
 function listItemXml(
   opts: BuildOptions,
   ids: ObjectIds,
@@ -384,6 +393,7 @@ function listItemXml(
   ordered: boolean,
   quoteDepth = 0,
   itemDepth = 1,
+  listInfo?: { index: number; start: number },
 ): string {
   const theme = opts.theme ?? DEFAULT_THEME
   const bodyStyleValue = bodyStyle(theme)
@@ -404,17 +414,39 @@ function listItemXml(
       : `<one:List><one:Bullet bullet="${escapeXmlAttribute(theme.layout.list.bullet)}" fontSize="${escapeXmlAttribute(markerSize)}"/></one:List>`
   const metaXml = meta('omk-source', item.source)
   const markerMeta = ordered && item.marker ? meta('omk-list-marker', item.marker) : ''
+  const listInfoMeta =
+    ordered && listInfo
+      ? meta('omk-list-index', String(listInfo.index)) + meta('omk-list-start', String(listInfo.start))
+      : ''
   const own = objectAttrs(ids, item.source)
   const nestedLayout =
     xmlAttr('listSpacing', theme.layout.list.nested.listSpacing) +
     xmlAttr('listAlignment', theme.layout.list.nested.listAlignment)
-  const childContent = (item.blocks ?? [])
-    .map((block) =>
-      block.kind === 'subitem'
-        ? listItemXml(opts, ids, block.item, block.item.ordered ?? ordered, quoteDepth, itemDepth + 1)
-        : nodeXml(block.node as NonListMdNode, opts, ids, undefined, quoteDepth, itemDepth + 1),
-    )
-    .join('')
+  const childXml: string[] = []
+  let subGroupStart: number | null = null
+  let subGroupIndex = 0
+  for (const block of item.blocks ?? []) {
+    if (block.kind === 'subitem') {
+      const subOrdered = block.item.ordered ?? ordered
+      let subInfo: { index: number; start: number } | undefined
+      if (subOrdered) {
+        if (subGroupStart === null) {
+          subGroupStart = markerStartNumber(block.item.marker)
+          subGroupIndex = 0
+        }
+        subInfo = { index: subGroupIndex++, start: subGroupStart }
+      } else {
+        subGroupStart = null
+        subGroupIndex = 0
+      }
+      childXml.push(listItemXml(opts, ids, block.item, subOrdered, quoteDepth, itemDepth + 1, subInfo))
+    } else {
+      subGroupStart = null
+      subGroupIndex = 0
+      childXml.push(nodeXml(block.node as NonListMdNode, opts, ids, undefined, quoteDepth, itemDepth + 1))
+    }
+  }
+  const childContent = childXml.join('')
   const children = childContent ? `<one:OEChildren><one:ChildOELayout${nestedLayout}/>${childContent}</one:OEChildren>` : ''
   const spacing =
     xmlAttr('spaceBefore', theme.layout.oe.spaceBefore) +
@@ -423,8 +455,8 @@ function listItemXml(
   // 顺序必须是 Meta 先于 List/T：OneNote 2013 schema 不接受 List 之后的 Meta。
   const breakMeta = item.breakBefore ? meta('omk-list-break', '1') : ''
   const inner = isTask
-    ? tag + metaXml + markerMeta + breakMeta + list + textRun(item.html)
-    : metaXml + markerMeta + breakMeta + list + textRun(item.html)
+    ? tag + metaXml + markerMeta + listInfoMeta + breakMeta + list + textRun(item.html)
+    : metaXml + markerMeta + listInfoMeta + breakMeta + list + textRun(item.html)
   return `<one:OE${own} alignment="left"${spacing} quickStyleIndex="${isTask ? QS.task : ordered ? QS.ol : QS.ul}"${style}>${inner + children}</one:OE>`
 }
 
@@ -761,11 +793,27 @@ function listItemsXml(
   quoteDepth = 0,
   itemDepth = 1,
 ): string {
-  return lists
-    .map((list) =>
-      list.items.map((item) => listItemXml(opts, ids, item, list.ordered, quoteDepth, itemDepth)).join(''),
-    )
-    .join('')
+  const out: string[] = []
+  for (const list of lists) {
+    let groupStart: number | null = null
+    let groupIndex = 0
+    for (const item of list.items) {
+      const itemOrdered = item.ordered ?? list.ordered
+      let listInfo: { index: number; start: number } | undefined
+      if (itemOrdered) {
+        if (groupStart === null) {
+          groupStart = markerStartNumber(item.marker)
+          groupIndex = 0
+        }
+        listInfo = { index: groupIndex++, start: groupStart }
+      } else {
+        groupStart = null
+        groupIndex = 0
+      }
+      out.push(listItemXml(opts, ids, item, list.ordered, quoteDepth, itemDepth, listInfo))
+    }
+  }
+  return out.join('')
 }
 
 /** 列表位于序列开头、没有可挂载的前驱块时使用的容器 OE。 */
@@ -871,8 +919,9 @@ function fontMetaXml(theme: MarkdownAddInTheme): string {
     lang: fontMeta.lang,
     font: fontMeta.font,
   })
-  // 保持现有页面 XML 中 omk-font 的内容转义格式（先写入 &quot;，再由 meta 统一转义）
-  return meta('omk-font', json.replace(/"/g, '&quot;'))
+  // meta() 会对属性做一次 XML 转义，最终 XML 中为 &quot;；解析后的 content 是合法 JSON。
+  // 不能先手动替换成 &quot; 再交给 meta()，否则会二次转义成 &amp;quot;，其他读取该字段的插件会解析失败。
+  return meta('omk-font', json)
 }
 
 function pageStylesXml(theme: MarkdownAddInTheme, frontMatter?: string, cwd?: string): string {

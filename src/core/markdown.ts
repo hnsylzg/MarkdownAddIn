@@ -242,6 +242,14 @@ function mathInlineRule(state: StateInline, silent: boolean): boolean {
   const delimiterLength = display ? 2 : 1
   let pos = start + delimiterLength
   if (pos >= max) return false
+  let firstContentPos = pos
+  while (firstContentPos < max) {
+    const code = state.src.charCodeAt(firstContentPos)
+    if (code !== 0x20 && code !== 0x09) break
+    firstContentPos++
+  }
+  const firstContent = state.src.charCodeAt(firstContentPos)
+  const opensWithDigit = firstContent >= 0x30 && firstContent <= 0x39
   let close = -1
   while (pos < max) {
     const ch = state.src.charCodeAt(pos)
@@ -257,7 +265,14 @@ function mathInlineRule(state: StateInline, silent: boolean): boolean {
         }
       } else if (state.src.charCodeAt(pos + 1) !== 0x24) {
         const next = state.src.charCodeAt(pos + 1)
-        if (!(next >= 0x30 && next <= 0x39)) {
+        const afterNext = state.src.charCodeAt(pos + 2)
+        const nextStartsNumber =
+          (next >= 0x30 && next <= 0x39) ||
+          ((next === 0x2e /* . */ || next === 0x2c /* , */) && afterNext >= 0x30 && afterNext <= 0x39)
+        // 仅对 `$5 ... $10` / `$5 ... $.50` 这类以数字开头的金额写法保留
+        // “结束 $ 后不能紧跟数字（或小数）”的限制；
+        // 正常公式（如 $E=mc^2$5）后面紧邻文字/数字时仍应能识别公式。
+        if (!nextStartsNumber || !opensWithDigit) {
           close = pos
           break
         }
@@ -917,6 +932,151 @@ async function readList(
 const inlineParser = createMarkdownIt()
 function markdownInline(text: string): Token {
   return inlineParser.parseInline(text, {})[0]
+}
+
+export interface InlineSourceAnalysis {
+  /** 该行内 Markdown 渲染后的可见纯文本（不含行内公式的渲染占位，用于和 OneNote 实际文本比较）。 */
+  visibleText: string
+  /** 只包含普通文本/软换行，没有行内 Markdown 格式；可安全地整段重写源码。 */
+  plainOnly: boolean
+  /** 是否可以可靠地与 OneNote 文本比较（行内图片暂不参与自动回写）。 */
+  comparable: boolean
+  /** 修改后能否根据 OneNote 内容安全反推 Markdown（含硬换行等不可逆语法时为 false）。 */
+  richWritable: boolean
+  /** 源码是否显式使用了粗体语法（标题/表头隐含粗体歧义判断用）。 */
+  usesBold: boolean
+  /** 源码中的链接目标（按出现顺序），用于在 OneNote 改写相对/锚点链接时恢复原目标。 */
+  linkHrefs: string[]
+  /** 源码中的行内公式（按出现顺序），用于从 OneNote MathML 隐藏源码恢复原定界符。 */
+  mathTokens: Array<{ tex: string; markup: string }>
+  /** 源码中 `<kbd>` 内的可见文本，按出现顺序；回写时用于恢复被 OneNote 丢弃的标签。 */
+  kbdTexts: string[]
+}
+
+const RICH_RECOVERABLE_TAGS = new Set([
+  'u',
+  'b',
+  'strong',
+  'i',
+  'em',
+  's',
+  'del',
+  'strike',
+  'mark',
+  'sup',
+  'sub',
+  'code',
+  'tt',
+  'kbd',
+])
+
+/** 分析一段行内 Markdown 的可见文本与可回写性，供 OneNote 修改回写判断使用。 */
+export function analyzeInlineMarkdown(source: string): InlineSourceAnalysis {
+  const token = markdownInline(source)
+  let visibleText = ''
+  let plainOnly = true
+  let comparable = true
+  let richWritable = true
+  let usesBold = false
+  const linkHrefs: string[] = []
+  const mathTokens: Array<{ tex: string; markup: string }> = []
+  const kbdTexts: string[] = []
+  let activeKbd: string | null = null
+  const addVisible = (text: string) => {
+    visibleText += text
+    if (activeKbd !== null) activeKbd += text
+  }
+  for (const child of token.children ?? []) {
+    switch (child.type) {
+      case 'text':
+        addVisible(child.content)
+        break
+      case 'softbreak':
+        addVisible('\n')
+        break
+      case 'hardbreak':
+        addVisible('\n')
+        plainOnly = false
+        richWritable = false
+        break
+      case 'code_inline':
+        addVisible(child.content)
+        plainOnly = false
+        break
+      case 'math_inline':
+      case 'math_inline_display':
+        plainOnly = false
+        mathTokens.push({
+          tex: child.content,
+          markup: child.markup || (child.type === 'math_inline_display' ? '$$' : '$'),
+        })
+        break
+      case 'image':
+        plainOnly = false
+        comparable = false
+        richWritable = false
+        break
+      case 'html_inline': {
+        plainOnly = false
+        if (/^<\s*br\s*\/?\s*>$/i.test(child.content)) {
+          addVisible('\n')
+          richWritable = false
+          break
+        }
+        const tagMatch = /^<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9-]*)\b/.exec(child.content)
+        const tag = tagMatch?.[2]?.toLowerCase()
+        const closing = tagMatch?.[1] === '/'
+        if (!tag || !RICH_RECOVERABLE_TAGS.has(tag)) {
+          richWritable = false
+          break
+        }
+        if (tag === 'kbd') {
+          if (!closing) {
+            activeKbd = ''
+          } else if (activeKbd !== null) {
+            kbdTexts.push(activeKbd)
+            activeKbd = null
+          }
+          break
+        }
+        if (!closing && (tag === 'b' || tag === 'strong')) usesBold = true
+        break
+      }
+      case 'strong_open':
+        plainOnly = false
+        usesBold = true
+        break
+      case 'strong_close':
+      case 'em_open':
+      case 'em_close':
+      case 's_open':
+      case 's_close':
+      case 'sup_open':
+      case 'sup_close':
+      case 'sub_open':
+      case 'sub_close':
+      case 'mark_open':
+      case 'mark_close':
+        plainOnly = false
+        break
+      case 'link_open': {
+        plainOnly = false
+        const href = child.attrGet('href')
+        if (href !== null) linkHrefs.push(String(href))
+        break
+      }
+      case 'link_close':
+        plainOnly = false
+        break
+      default:
+        if (child.content) addVisible(child.content)
+        plainOnly = false
+        richWritable = false
+        break
+    }
+  }
+  if (activeKbd !== null) kbdTexts.push(activeKbd)
+  return { visibleText, plainOnly, comparable, richWritable, usesBold, linkHrefs, mathTokens, kbdTexts }
 }
 
 function parseMarkdownImage(markdown: string): { src: string; alt: string; title?: string } | null {
