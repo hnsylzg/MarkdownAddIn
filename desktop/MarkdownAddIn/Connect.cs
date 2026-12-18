@@ -109,6 +109,14 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
         // 拖住 OneNote 进程退出（等 GC 才释放可能延迟数十秒）。
         ReleaseComArgument(application);
         ReleaseComArgument(addInInst);
+        try
+        {
+            EnterSourceLineHook.Start();
+        }
+        catch (Exception ex)
+        {
+            Log($"EnterSourceLineHook start failed: {ex}");
+        }
     }
 
     private static void ReleaseComArgument(object? value)
@@ -605,6 +613,14 @@ public sealed class Connect : IDTExtensibility2, IRibbonExtensibility
 
     private static void Shutdown()
     {
+        try
+        {
+            EnterSourceLineHook.Stop();
+        }
+        catch (Exception ex)
+        {
+            Log($"EnterSourceLineHook stop warning: {ex.Message}");
+        }
         if (Interlocked.Exchange(ref _shutdownStarted, 1) != 0)
         {
             Log("Shutdown already started");

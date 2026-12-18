@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Windows.Media.Imaging;
 using System.Xml;
 using System.Xml.Linq;
@@ -31,7 +32,8 @@ public sealed class MarkdownAddInBridge
     private const int RpcServerCallRetryLater = unchecked((int)0x8001010A);
     private const int MaxAttempts = 3;
 
-    private readonly object _sync = new();
+    // Enter 钩子与功能区操作可能同时更新页面，所有 Bridge 实例共用一把锁。
+    private static readonly object _sync = new();
 
     /// <summary>当前活动页面 XML；selectionOnly 时优先返回包含选区标记的内容。</summary>
     public string GetActivePageXml(bool selectionOnly = false) => Invoke("读取当前活动页", () =>
@@ -603,6 +605,142 @@ public sealed class MarkdownAddInBridge
         UpdatePageContent(app, doc.ToString(SaveOptions.DisableFormatting));
         var readback = GetPageXml(app, target, OneNote.PageInfo.piBasic);
         return PageJson(target, PageName(readback) ?? string.Empty, readback, Modified(readback));
+    }
+
+    /// <summary>
+    /// Enter 钩子使用：光标在渲染块末尾时，不继承渲染样式，直接在该块后插入 OneNote 默认正文空行。
+    /// 返回 true 表示已处理（Enter 被钩子拦截）；返回 false 时由钩子把 Enter 原样转发给 OneNote。
+    /// </summary>
+    internal static bool HandleEnterKey()
+    {
+        return new MarkdownAddInBridge().HandleEnterKeyCore();
+    }
+
+    private bool HandleEnterKeyCore()
+    {
+        lock (_sync)
+        {
+            return WithApplication(app =>
+            {
+                var (pageId, _) = GetActiveContext(app);
+                if (string.IsNullOrWhiteSpace(pageId)) return false;
+
+                string selectionXml;
+                try { selectionXml = GetPageXml(app, pageId, OneNote.PageInfo.piSelection); }
+                catch (Exception ex) when (!ShouldRetry(ex)) { return false; }
+                if (selectionXml.IndexOf("selected=\"all\"", StringComparison.Ordinal) < 0) return false;
+                var pageXml = GetPageXml(app, pageId, OneNote.PageInfo.piBasic);
+                if (pageXml.IndexOf("omk-source", StringComparison.Ordinal) < 0 &&
+                    pageXml.IndexOf("omk-type", StringComparison.Ordinal) < 0)
+                    return false;
+                if (!TryInsertDefaultLineAtCaret(pageXml, selectionXml, out var updatedXml)) return false;
+                UpdatePageContent(app, updatedXml);
+                return true;
+            });
+        }
+    }
+
+    /// <summary>
+    /// 纯 XML 转换：如果选区 XML 中的光标位于渲染块行末（空 T + selected="all"），
+    /// 就在该块后插入一个使用页面默认正文格式（p 快速样式、无内联样式）的空段落并放置光标。
+    /// </summary>
+    internal static bool TryInsertDefaultLineAtCaret(string pageXml, string selectionXml, out string updatedXml)
+    {
+        updatedXml = pageXml;
+        XDocument selectionDoc, pageDoc;
+        try
+        {
+            selectionDoc = XDocument.Parse(selectionXml);
+            pageDoc = XDocument.Parse(pageXml);
+        }
+        catch (XmlException) { return false; }
+        if (selectionDoc.Root == null || pageDoc.Root == null) return false;
+
+        XNamespace ns = "http://schemas.microsoft.com/office/onenote/2013/onenote";
+        var selectedRuns = selectionDoc.Descendants(ns + "T")
+            .Where(t => string.Equals((string?)t.Attribute("selected"), "all", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (selectedRuns.Count != 1) return false;
+        var caretRun = selectedRuns[0];
+        if (HasVisibleHtmlText(caretRun.Value)) return false;
+        var caretOe = caretRun.Parent;
+        if (caretOe == null || caretOe.Name != ns + "OE") return false;
+        if (HasAncestor(caretOe, "Title") || HasAncestor(caretOe, "Table")) return false;
+        // 要求光标在行尾：后面不能再有可见文字 run。
+        if (caretRun.ElementsAfterSelf(ns + "T").Any(run => HasVisibleHtmlText(run.Value))) return false;
+
+        var objectId = (string?)caretOe.Attribute("objectID");
+        if (string.IsNullOrWhiteSpace(objectId)) return false;
+        var target = pageDoc.Descendants(ns + "OE").FirstOrDefault(oe =>
+            string.Equals((string?)oe.Attribute("objectID"), objectId, StringComparison.OrdinalIgnoreCase));
+        if (target == null || target.Parent == null) return false;
+        if (HasAncestor(target, "Title") || HasAncestor(target, "Table")) return false;
+        if (!IsRenderedOe(target, ns)) return false;
+
+        var quickDefs = pageDoc.Descendants(ns + "QuickStyleDef").ToList();
+        var pDef = quickDefs.FirstOrDefault(def => (string?)def.Attribute("name") == "p");
+        string pIndex;
+        if (pDef != null)
+        {
+            pIndex = (string?)pDef.Attribute("index") ?? "0";
+        }
+        else
+        {
+            var maxIndex = -1;
+            foreach (var def in quickDefs)
+            {
+                if (int.TryParse((string?)def.Attribute("index"), out var index)) maxIndex = Math.Max(maxIndex, index);
+            }
+            pIndex = (maxIndex + 1).ToString(CultureInfo.InvariantCulture);
+            var newDef = new XElement(ns + "QuickStyleDef",
+                new XAttribute("index", pIndex),
+                new XAttribute("name", "p"),
+                new XAttribute("fontColor", "automatic"),
+                new XAttribute("highlightColor", "automatic"),
+                new XAttribute("font", "Calibri"),
+                new XAttribute("fontSize", "11.0"),
+                new XAttribute("spaceBefore", "0.200000002980232"),
+                new XAttribute("spaceAfter", "0.200000002980232"));
+            if (quickDefs.Count > 0) quickDefs[quickDefs.Count - 1].AddAfterSelf(newDef);
+            else pageDoc.Root.AddFirst(newDef);
+        }
+
+        foreach (var element in pageDoc.Root.DescendantsAndSelf())
+            element.Attribute("selected")?.Remove();
+
+        var newOe = new XElement(ns + "OE",
+            new XAttribute("alignment", "left"),
+            new XAttribute("quickStyleIndex", pIndex),
+            new XElement(ns + "T",
+                new XAttribute("selected", "all"),
+                new XCData(string.Empty)));
+        target.AddAfterSelf(newOe);
+        updatedXml = pageDoc.ToString(SaveOptions.DisableFormatting);
+        return true;
+    }
+
+    private static bool IsRenderedOe(XElement oe, XNamespace ns) =>
+        oe.Elements(ns + "Meta").Any(meta =>
+        {
+            var name = (string?)meta.Attribute("name");
+            return name == "omk-source" || (name?.StartsWith("omk-type", StringComparison.Ordinal) ?? false);
+        });
+
+    private static bool HasAncestor(XElement element, string localName)
+    {
+        for (var parent = element.Parent; parent != null; parent = parent.Parent)
+        {
+            if (parent.Name.LocalName == localName) return true;
+        }
+        return false;
+    }
+
+    private static bool HasVisibleHtmlText(string html)
+    {
+        if (string.IsNullOrWhiteSpace(html)) return false;
+        var text = Regex.Replace(html, "<[^>]*>", string.Empty);
+        text = WebUtility.HtmlDecode(text).Replace("​", string.Empty).Replace(" ", " ");
+        return !string.IsNullOrWhiteSpace(text);
     }
 
     private static string? MetaContent(XElement oe, XNamespace ns, string name) =>
