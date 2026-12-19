@@ -109,6 +109,210 @@ function htmlTagStyles(theme: MarkdownAddInTheme): Record<string, string> {
 }
 const HTML_TAG_RE = /^<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9-]*)\b[^>]*>$/
 
+/** 读取 HTML 标签上的指定属性值（支持双引号、单引号和裸值）。 */
+function parseHtmlAttr(tagOrAttrs: string, name: string): string | undefined {
+  const match = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(tagOrAttrs)
+  return match ? (match[1] ?? match[2] ?? match[3] ?? '') : undefined
+}
+
+/** 解析 HTML 尺寸属性：只接受数字或 px，百分比等无法换算的值忽略。 */
+function parseHtmlPixels(value: string | undefined): number | undefined {
+  if (!value) return undefined
+  const match = /^\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*$/i.exec(value)
+  if (!match) return undefined
+  const pixels = Number.parseFloat(match[1] ?? '')
+  return Number.isFinite(pixels) && pixels > 0 ? pixels : undefined
+}
+
+/** 从 style 属性中读取 width/height 的 px 值。 */
+function parseHtmlStylePixels(style: string | undefined, name: string): number | undefined {
+  if (!style) return undefined
+  const match = new RegExp(`(?:^|;)\\s*${name}\\s*:\\s*([^;]+)`, 'i').exec(style)
+  return parseHtmlPixels(match?.[1])
+}
+
+const HTML_COLOR_VALUE_RE =
+  /^(?:#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,20}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(?:,\s*(?:0|1|0?\.\d+)\s*)?\))$/
+
+/**
+ * HTML style 属性 → OneNote 支持的内联 CSS 子集。
+ * 只映射能可靠写入 `one:T` 的属性；含 url()/expression() 等危险或 OneNote 不支持的声明一律丢弃。
+ */
+function sanitizeInlineHtmlStyle(raw: string): string {
+  const props = new Map<string, string>()
+  for (const declaration of raw.split(';')) {
+    const colon = declaration.indexOf(':')
+    if (colon < 0) continue
+    const name = declaration.slice(0, colon).trim().toLowerCase()
+    const value = declaration.slice(colon + 1).trim()
+    if (!value) continue
+    if (name === 'color' && HTML_COLOR_VALUE_RE.test(value)) {
+      props.set('color', value)
+    } else if ((name === 'background-color' || name === 'background') && HTML_COLOR_VALUE_RE.test(value)) {
+      props.set('background', value)
+    } else if (name === 'font-weight') {
+      const weight = /^(bold|bolder|normal|lighter|[1-9]00)$/i.exec(value)?.[1]?.toLowerCase()
+      if (!weight) continue
+      const numeric = Number.parseInt(weight, 10)
+      if (weight === 'bold' || weight === 'bolder' || (Number.isFinite(numeric) && numeric >= 600)) {
+        props.set('font-weight', 'bold')
+      }
+    } else if (name === 'font-style') {
+      if (/^(italic|oblique)$/i.test(value)) props.set('font-style', 'italic')
+    } else if (name === 'text-decoration' || name === 'text-decoration-line') {
+      const tokens = value
+        .toLowerCase()
+        .split(/\s+/)
+        .filter((token) => token === 'underline' || token === 'line-through')
+      if (tokens.length) props.set('text-decoration', tokens.join(' '))
+    } else if (name === 'vertical-align') {
+      const align = value.toLowerCase()
+      if (align === 'super' || align === 'sub') props.set('vertical-align', align)
+    }
+  }
+  return [...props].map(([name, value]) => `${name}:${value}`).join(';')
+}
+
+const HTML_ENTITY_MAP: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: '\u00a0',
+}
+
+/** 解码 HTML 实体（用于 `<pre>` 代码文本）。 */
+function decodeHtmlEntities(text: string): string {
+  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z][a-z0-9]+);/gi, (match, entity: string) => {
+    if (entity[0] === '#') {
+      const code =
+        entity[1] === 'x' || entity[1] === 'X'
+          ? Number.parseInt(entity.slice(2), 16)
+          : Number.parseInt(entity.slice(1), 10)
+      return Number.isFinite(code) ? String.fromCodePoint(code) : match
+    }
+    return HTML_ENTITY_MAP[entity.toLowerCase()] ?? match
+  })
+}
+
+interface HtmlTagToken {
+  type: 'open' | 'close' | 'text'
+  tag: string
+  text: string
+}
+
+function scanHtmlTokens(html: string): HtmlTagToken[] {
+  const tokens: HtmlTagToken[] = []
+  const tagRe = /<(\/?)\s*([a-zA-Z][a-zA-Z0-9-]*)\b[^>]*>/g
+  let last = 0
+  let match: RegExpExecArray | null
+  while ((match = tagRe.exec(html))) {
+    if (match.index > last) tokens.push({ type: 'text', tag: '', text: html.slice(last, match.index) })
+    tokens.push({ type: match[1] === '/' ? 'close' : 'open', tag: match[2]!.toLowerCase(), text: match[0] })
+    last = tagRe.lastIndex
+  }
+  if (last < html.length) tokens.push({ type: 'text', tag: '', text: html.slice(last) })
+  return tokens
+}
+
+/** 从 `fromIndex` 之后查找与已打开标签配对的关闭标签起点（支持同名嵌套）。 */
+function findBalancedHtmlClose(html: string, tag: string, fromIndex: number): number | null {
+  const re = new RegExp(`<\\s*(\\/?)\\s*${tag}\\b[^>]*>`, 'gi')
+  re.lastIndex = fromIndex
+  let depth = 1
+  let match: RegExpExecArray | null
+  while ((match = re.exec(html))) {
+    if (match[1] === '/') {
+      depth--
+      if (depth === 0) return match.index
+    } else {
+      depth++
+    }
+  }
+  return null
+}
+
+/** 把 `<ul>/<ol>` 内部的 token 流解析为列表项（递归处理 `<li>` 内的嵌套列表）。 */
+async function parseHtmlListTokens(
+  tokens: HtmlTagToken[],
+  ordered: boolean,
+  theme: MarkdownAddInTheme,
+): Promise<ListItem[]> {
+  const items: ListItem[] = []
+  let i = 0
+  while (i < tokens.length) {
+    const token = tokens[i]!
+    if (!(token.type === 'open' && token.tag === 'li')) {
+      i++
+      continue
+    }
+    i++
+    const parts: string[] = []
+    const subItems: ListItem[] = []
+    while (i < tokens.length) {
+      const t = tokens[i]!
+      if (t.type === 'close' && t.tag === 'li') {
+        i++
+        break
+      }
+      if (t.type === 'open' && (t.tag === 'ul' || t.tag === 'ol')) {
+        const nestedTag = t.tag
+        let depth = 1
+        let j = i + 1
+        while (j < tokens.length) {
+          const nt = tokens[j]!
+          if (nt.type === 'open' && nt.tag === nestedTag) depth++
+          else if (nt.type === 'close' && nt.tag === nestedTag) {
+            depth--
+            if (depth === 0) break
+          }
+          j++
+        }
+        const nestedItems = await parseHtmlListTokens(
+          tokens.slice(i + 1, Math.min(j, tokens.length)),
+          nestedTag === 'ol',
+          theme,
+        )
+        subItems.push(...nestedItems)
+        i = Math.min(j + 1, tokens.length)
+        continue
+      }
+      parts.push(t.text)
+      i++
+    }
+    const source = parts.join('').trim()
+    const html = await renderInline(markdownInline(source), theme)
+    const item: ListItem = { source, html, ordered }
+    if (subItems.length > 0) item.blocks = subItems.map((sub) => ({ kind: 'subitem' as const, item: sub }))
+    items.push(item)
+  }
+  return items
+}
+
+/** 解析简单 HTML 表格（`tr`/`th`/`td`），不足的列补空单元格。 */
+async function parseHtmlTableRows(inner: string, theme: MarkdownAddInTheme): Promise<Inline[][]> {
+  const rows: Inline[][] = []
+  const rowRe = /<tr\b[^>]*>([\s\S]*?)<\/tr\s*>/gi
+  let rowMatch: RegExpExecArray | null
+  while ((rowMatch = rowRe.exec(inner))) {
+    const cells: Inline[] = []
+    const cellRe = /<(th|td)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi
+    let cellMatch: RegExpExecArray | null
+    while ((cellMatch = cellRe.exec(rowMatch[1] ?? ''))) {
+      const source = (cellMatch[2] ?? '').trim()
+      cells.push({ source, html: await renderInline(markdownInline(source), theme) })
+    }
+    if (cells.length > 0) rows.push(cells)
+  }
+  if (rows.length === 0) return rows
+  const columns = Math.max(...rows.map((row) => row.length))
+  return rows.map((row) => {
+    if (row.length >= columns) return row
+    return [...row, ...Array.from({ length: columns - row.length }, () => ({ source: '', html: '' }))]
+  })
+}
+
 function superscriptRule(state: StateInline, silent: boolean): boolean {
   const start = state.pos
   if (state.src.charCodeAt(start) !== 0x5e /* ^ */) return false
@@ -503,6 +707,7 @@ function renderText(text: string, stack: string[]): string {
 export async function renderInline(token: Token, theme: MarkdownAddInTheme = DEFAULT_THEME): Promise<string> {
   const tagStyles = htmlTagStyles(theme)
   const stack: string[] = []
+  const openTags: string[] = []
   let href: string | null = null
   let out = ''
   for (const child of token.children ?? []) {
@@ -542,10 +747,23 @@ export async function renderInline(token: Token, theme: MarkdownAddInTheme = DEF
           if (!closing) out += '<br/>'
           break
         }
-        const htmlStyle = tagStyles[tag]
-        if (htmlStyle === undefined) break
-        if (closing) stack.pop()
-        else if (!/\/>$/.test(child.content)) stack.push(htmlStyle)
+        if (closing) {
+          if (openTags.length > 0 && openTags[openTags.length - 1] === tag) {
+            openTags.pop()
+            stack.pop()
+          }
+          break
+        }
+        const known = Object.prototype.hasOwnProperty.call(tagStyles, tag)
+        const inlineStyle = sanitizeInlineHtmlStyle(parseHtmlAttr(child.content, 'style') ?? '')
+        if (!known && tag !== 'span' && !inlineStyle) break
+        const baseStyle = known ? tagStyles[tag] : undefined
+        const combined = [baseStyle, inlineStyle]
+          .filter((part): part is string => typeof part === 'string' && part.length > 0)
+          .join(';')
+        if (/\/>$/.test(child.content) || !combined) break
+        stack.push(combined)
+        openTags.push(tag)
         break
       }
       case 'link_open':
@@ -792,10 +1010,83 @@ async function readBlock(
       return { node: { kind: 'table', rows }, next: j + 1 }
     }
     case 'html_block': {
-      // html 选项开启后块级 HTML 会变成 html_block：解析常见的居中容器（div/p/center）与块内图片
+      // html 选项开启后块级 HTML 会变成 html_block：解析常见的居中容器（div/p/center）、
+      // details 折叠块（OneNote 无折叠语义，降级为加粗摘要 + 正文）、pre/code、
+      // 简单 table、ul/ol 列表与块内图片
       const source = sourceOf(token)
       const content = token.content ?? source
       const trimmed = content.trim()
+
+      const details = /^<\s*details\b[^>]*>([\s\S]*?)<\s*\/\s*details\s*>$/i.exec(trimmed)
+      if (details) {
+        const detailsInner = details[1] ?? ''
+        const summaryMatch = /<\s*summary\b[^>]*>([\s\S]*?)<\s*\/\s*summary\s*>/i.exec(detailsInner)
+        const summaryText = (summaryMatch?.[1] ?? '').trim()
+        const bodyText = (summaryMatch ? detailsInner.replace(summaryMatch[0], '') : detailsInner).trim()
+        const fragments: string[] = []
+        if (summaryText) {
+          const summaryHtml = await renderInline(markdownInline(summaryText), theme)
+          const boldStyle = theme.inline.strong
+          fragments.push(boldStyle ? `<span style="${boldStyle}">${summaryHtml}</span>` : summaryHtml)
+        }
+        if (bodyText) fragments.push(await renderInline(markdownInline(bodyText), theme))
+        return {
+          node: { kind: 'paragraph', source, text: detailsInner.trim(), html: fragments.join('<br/>') },
+          next: i + 1,
+        }
+      }
+
+      const preMatch = /^<\s*pre\b([^>]*)>([\s\S]*?)<\s*\/\s*pre\s*>$/i.exec(trimmed)
+      if (preMatch) {
+        const preAttrs = preMatch[1] ?? ''
+        const preBody = preMatch[2] ?? ''
+        const codeMatch = /^<\s*code\b([^>]*)>([\s\S]*?)<\s*\/\s*code\s*>$/i.exec(preBody.trim())
+        const codeAttrs = codeMatch?.[1] ?? ''
+        const codeBody = codeMatch ? (codeMatch[2] ?? '') : preBody
+        let lang = ''
+        for (const attrs of [codeAttrs, preAttrs]) {
+          const cls = parseHtmlAttr(attrs, 'class') ?? ''
+          const langMatch = /\b(?:language|lang)-([a-zA-Z0-9_+-]+)/i.exec(cls)
+          if (langMatch) {
+            lang = langMatch[1]!.toLowerCase()
+            break
+          }
+        }
+        let code = decodeHtmlEntities(codeBody.replace(/\r\n/g, '\n').replace(/\r/g, '\n'))
+        code = code.replace(/^\n/, '').replace(/\n$/, '')
+        const htmlLines = await highlightLines(code, lang, theme)
+        return {
+          node: {
+            kind: 'code',
+            lang,
+            lines: code.split('\n').map((line, index) => ({ source: line, html: htmlLines[index] ?? '' })),
+            htmlSource: source,
+          },
+          next: i + 1,
+        }
+      }
+
+      const tableMatch = /^<\s*table\b[^>]*>([\s\S]*?)<\s*\/\s*table\s*>$/i.exec(trimmed)
+      if (tableMatch) {
+        const rows = await parseHtmlTableRows(tableMatch[1] ?? '', theme)
+        if (rows.length > 0) {
+          return { node: { kind: 'table', rows, htmlSource: source }, next: i + 1 }
+        }
+      }
+
+      const listOpen = /^<\s*(ul|ol)\b[^>]*>/i.exec(trimmed)
+      if (listOpen) {
+        const listTag = listOpen[1]!.toLowerCase()
+        const closeIndex = findBalancedHtmlClose(trimmed, listTag, listOpen[0].length)
+        if (closeIndex !== null && /^<\s*\/\s*(?:ul|ol)\s*>\s*$/i.test(trimmed.slice(closeIndex))) {
+          const listInner = trimmed.slice(listOpen[0].length, closeIndex)
+          const items = await parseHtmlListTokens(scanHtmlTokens(listInner), listTag === 'ol', theme)
+          if (items.length > 0) {
+            return { node: { kind: 'list', ordered: listTag === 'ol', items, htmlSource: source }, next: i + 1 }
+          }
+        }
+      }
+
       const wrapper = /^<\s*(div|p|center)\b([^>]*)>([\s\S]*?)<\s*\/\s*\1\s*>$/i.exec(trimmed)
       const wrapperTag = wrapper?.[1]?.toLowerCase()
       const wrapperAttrs = wrapper?.[2] ?? ''
@@ -806,21 +1097,35 @@ async function readBlock(
       const markdownImage = parseMarkdownImage(inner)
       if (markdownImage) {
         return {
-          node: { kind: 'image', source, ...markdownImage, image: null },
+          node: { kind: 'image', source, ...markdownImage, ...(centered ? { align: 'center' as const } : {}), image: null },
           next: i + 1,
         }
       }
       const htmlImage = /^<\s*img\b([^>]*)\/?\s*>$/i.exec(inner)
       if (htmlImage) {
         const attrs = htmlImage[1] ?? ''
-        const attr = (name: string) => {
-          const match = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(attrs)
-          return match ? (match[1] ?? match[2] ?? match[3] ?? '') : undefined
-        }
-        const src = attr('src')
+        const src = parseHtmlAttr(attrs, 'src')
         if (src) {
+          const style = parseHtmlAttr(attrs, 'style')
+          const alignAttr = parseHtmlAttr(attrs, 'align')?.trim().toLowerCase()
+          const align =
+            alignAttr === 'left' || alignAttr === 'right' || alignAttr === 'center'
+              ? alignAttr
+              : centered
+                ? 'center'
+                : undefined
           return {
-            node: { kind: 'image', source, src, alt: attr('alt') ?? '', title: attr('title'), image: null },
+            node: {
+              kind: 'image',
+              source,
+              src,
+              alt: parseHtmlAttr(attrs, 'alt') ?? '',
+              title: parseHtmlAttr(attrs, 'title'),
+              width: parseHtmlPixels(parseHtmlAttr(attrs, 'width')) ?? parseHtmlStylePixels(style, 'width'),
+              height: parseHtmlPixels(parseHtmlAttr(attrs, 'height')) ?? parseHtmlStylePixels(style, 'height'),
+              ...(align ? { align } : {}),
+              image: null,
+            },
             next: i + 1,
           }
         }
@@ -1115,7 +1420,7 @@ export function nodesToPreviewHtml(nodes: MdNode[]): string {
             ? `<img class="markmap" src="data:image/${node.image.format};base64,${node.image.data}" width="${node.image.width}" height="${node.image.height}" alt="markmap"/>`
             : `<pre class="markmap-pending" data-lang="markmap">${escapeHtml(node.source)}</pre>`
         case 'image':
-          return `<img class="markdown-image" src="${escapeHtml(node.src)}" alt="${escapeHtml(node.alt)}"${node.title ? ` title="${escapeHtml(node.title)}"` : ''}/>`
+          return `<img class="markdown-image" src="${escapeHtml(node.src)}" alt="${escapeHtml(node.alt)}"${node.title ? ` title="${escapeHtml(node.title)}"` : ''}${node.width ? ` width="${node.width}"` : ''}${node.height ? ` height="${node.height}"` : ''}${node.align ? ` align="${node.align}"` : ''}/>`
       }
     })
     .join('\n')

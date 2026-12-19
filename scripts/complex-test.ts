@@ -840,6 +840,143 @@ if (divImageNodes[0]?.kind === 'image') {
 const divImageCase = await checkRoundTrip('居中 div 图片', divImageMd)
 assert.ok(divImageCase.xml.includes('markdownaddin-image-src'), '居中 div 图片应写入待解析路径 Meta')
 
+// 11.1 HTML <img> 的尺寸与对齐属性
+const htmlImgMd = '<img src="assets/logo.png" alt="示例图" width="400" height="200" align="right">'
+const htmlImgNodes = await markdownToNodes(htmlImgMd)
+assert.equal(htmlImgNodes[0]?.kind, 'image', 'HTML img 应解析为 image 节点')
+if (htmlImgNodes[0]?.kind === 'image') {
+  assert.equal(htmlImgNodes[0].src, 'assets/logo.png')
+  assert.equal(htmlImgNodes[0].alt, '示例图')
+  assert.equal(htmlImgNodes[0].width, 400, 'HTML img width 应保留为像素宽度')
+  assert.equal(htmlImgNodes[0].height, 200, 'HTML img height 应保留为像素高度')
+  assert.equal(htmlImgNodes[0].align, 'right', 'HTML img align 应保留')
+}
+const htmlImgCase = await checkRoundTrip('HTML img 尺寸与对齐', htmlImgMd)
+assert.ok(htmlImgCase.xml.includes('<one:Meta name="markdownaddin-image-width" content="400"/>'), '缺少 HTML img 宽度 Meta')
+assert.ok(htmlImgCase.xml.includes('<one:Meta name="markdownaddin-image-height" content="200"/>'), '缺少 HTML img 高度 Meta')
+assert.ok(htmlImgCase.xml.includes('alignment="right"'), 'HTML img align 应写入 OE alignment')
+assert.ok(
+  htmlImgCase.xml.includes('<one:Size width="300" height="150" isSetByUser="true"/>'),
+  'HTML img 占位尺寸应按 px→pt(0.75) 换算',
+)
+const htmlImgPreview = nodesToPreviewHtml(htmlImgNodes)
+assert.ok(
+  htmlImgPreview.includes('width="400"') && htmlImgPreview.includes('height="200"') && htmlImgPreview.includes('align="right"'),
+  '预览应保留 HTML img 的尺寸与对齐属性',
+)
+const htmlImgStyleMd = '<img src="assets/logo.png" style="width:200px;height:100px" align="left">'
+const htmlImgStyleNodes = await markdownToNodes(htmlImgStyleMd)
+assert.equal(htmlImgStyleNodes[0]?.kind, 'image', '带 style 尺寸的 HTML img 应解析为 image 节点')
+if (htmlImgStyleNodes[0]?.kind === 'image') {
+  assert.equal(htmlImgStyleNodes[0].width, 200, 'HTML img style width 应解析为像素宽度')
+  assert.equal(htmlImgStyleNodes[0].height, 100, 'HTML img style height 应解析为像素高度')
+  assert.equal(htmlImgStyleNodes[0].align, 'left', 'HTML img align=left 应保留')
+}
+
+// 11.2 HTML span style：只映射 OneNote 支持的内联 CSS，危险值丢弃
+const spanStyleMd =
+  '前 <span style="color:red;background-color:#f0f0f0;font-weight:700;font-style:italic;text-decoration:underline;vertical-align:super">彩色</span> 后'
+const spanStyleCase = await checkRoundTrip('HTML span 内联样式', spanStyleMd)
+const spanStyleHtml = spanStyleCase.nodes[0]?.kind === 'paragraph' ? spanStyleCase.nodes[0].html : ''
+assert.ok(
+  spanStyleHtml.includes(
+    '<span style="color:red;background:#f0f0f0;font-weight:bold;font-style:italic;text-decoration:underline;vertical-align:super">彩色</span>',
+  ),
+  'span style 应映射为受支持的内联样式',
+)
+const unsafeSpanNodes = await markdownToNodes('<span style="background:url(javascript:alert(1));color:expression(alert(2))">安全</span>')
+const unsafeSpanHtml = unsafeSpanNodes[0]?.kind === 'paragraph' ? unsafeSpanNodes[0].html : ''
+assert.ok(unsafeSpanHtml.includes('安全'), '危险 span style 仍应保留文字')
+assert.ok(!unsafeSpanHtml.includes('style=') && !unsafeSpanHtml.includes('javascript'), '危险 span style 不应进入渲染 HTML')
+
+// 11.3 HTML details：降级为加粗 summary + 正文（OneNote 无折叠语义）
+const detailsMd = ['<details>', '  <summary>点击展开</summary>', '  折叠内容在这里，默认隐藏。', '</details>'].join('\n')
+const detailsNodes = await markdownToNodes(detailsMd)
+assert.equal(detailsNodes[0]?.kind, 'paragraph', 'details 块应降级为段落')
+if (detailsNodes[0]?.kind === 'paragraph') {
+  assert.ok(detailsNodes[0].html.includes('<span style="font-weight:bold">点击展开</span>'), 'details summary 应加粗显示')
+  assert.ok(detailsNodes[0].html.includes('<br/>'), 'details summary 与正文之间应有换行')
+  assert.ok(detailsNodes[0].html.includes('折叠内容在这里，默认隐藏。'), 'details 正文应直接显示')
+}
+await checkRoundTrip('details 降级', detailsMd)
+const detailsPreview = nodesToPreviewHtml(detailsNodes)
+assert.ok(
+  detailsPreview.includes('<span style="font-weight:bold">点击展开</span>') && detailsPreview.includes('<br/>'),
+  '预览应保留 details 的加粗 summary 与换行',
+)
+
+// 11.4 HTML <pre><code> → 代码块节点
+const preMd = ['<pre><code>const a = 1;', 'console.log(a);</code></pre>'].join('\n')
+const preNodes = await markdownToNodes(preMd)
+assert.equal(preNodes[0]?.kind, 'code', 'HTML pre/code 应解析为 code 节点')
+if (preNodes[0]?.kind === 'code') {
+  assert.equal(preNodes[0].lang, '', '无 class 的 pre 语言为空')
+  assert.deepEqual(preNodes[0].lines.map((line) => line.source), ['const a = 1;', 'console.log(a);'], 'pre 内容应按行保留')
+}
+const preCase = await checkRoundTrip('HTML pre 代码块', preMd)
+assert.ok(preCase.xml.includes('<one:Meta name="omk-type" content="code-"/>'), 'HTML pre 应写入 code 类型 Meta')
+assert.ok(preCase.xml.includes('<one:Meta name="omk-html-source"'), 'HTML pre 原文应保存为 html-source Meta')
+assert.ok(preCase.xml.includes('<one:Table'), 'HTML pre 应渲染为代码块表格容器')
+const preLangNodes = await markdownToNodes('<pre><code class="language-js">const x = 1;</code></pre>')
+assert.equal(preLangNodes[0]?.kind === 'code' ? preLangNodes[0].lang : '', 'js', 'code 的 language-* class 应识别语言')
+assert.ok(nodesToPreviewHtml(preNodes).includes('const a = 1;'), '预览应显示 pre 代码内容')
+
+// 11.5 HTML <table> → 表格节点
+const htmlTableMd = [
+  '<table>',
+  '  <thead><tr><th>姓名</th><th>年龄</th></tr></thead>',
+  '  <tbody>',
+  '    <tr><td>张三</td><td>20</td></tr>',
+  '    <tr><td>李四</td><td>25</td></tr>',
+  '  </tbody>',
+  '</table>',
+].join('\n')
+const htmlTableNodes = await markdownToNodes(htmlTableMd)
+assert.equal(htmlTableNodes[0]?.kind, 'table', 'HTML table 应解析为 table 节点')
+if (htmlTableNodes[0]?.kind === 'table') {
+  assert.equal(htmlTableNodes[0].rows.length, 3, 'HTML 表格应读取全部 tr')
+  assert.deepEqual(
+    htmlTableNodes[0].rows.map((row) => row.map((cell) => cell.source)),
+    [
+      ['姓名', '年龄'],
+      ['张三', '20'],
+      ['李四', '25'],
+    ],
+    'HTML 表格单元格内容应按行列解析',
+  )
+}
+const htmlTableCase = await checkRoundTrip('HTML table 表格', htmlTableMd)
+assert.ok(htmlTableCase.xml.includes('<one:Table'), 'HTML 表格应生成 one:Table')
+assert.ok(htmlTableCase.xml.includes('<one:Meta name="omk-html-source"'), 'HTML 表格原文应保存')
+assert.ok(nodesToPreviewHtml(htmlTableNodes).includes('<table>'), '预览应输出表格')
+
+// 11.6 HTML <ul>/<ol> → 列表节点（含嵌套）
+const htmlListMd = ['<ul>', '  <li>项目一</li>', '  <li>项目二</li>', '</ul>'].join('\n')
+const htmlListNodes = await markdownToNodes(htmlListMd)
+assert.equal(htmlListNodes[0]?.kind, 'list', 'HTML ul 应解析为 list 节点')
+if (htmlListNodes[0]?.kind === 'list') {
+  assert.equal(htmlListNodes[0].ordered, false)
+  assert.deepEqual(htmlListNodes[0].items.map((item) => item.source), ['项目一', '项目二'])
+}
+const htmlListCase = await checkRoundTrip('HTML ul 列表', htmlListMd)
+assert.ok(htmlListCase.xml.includes('<one:List>'), 'HTML 列表应写入 one:List')
+assert.ok(htmlListCase.xml.includes('omk-html-source'), 'HTML 列表原文应保存')
+const nestedHtmlListMd = ['<ol>', '  <li>第一<ul><li>子项</li></ul></li>', '  <li>第二</li>', '</ol>'].join('\n')
+const nestedHtmlListNodes = await markdownToNodes(nestedHtmlListMd)
+assert.equal(nestedHtmlListNodes[0]?.kind, 'list', '嵌套 HTML ol 应解析为 list 节点')
+if (nestedHtmlListNodes[0]?.kind === 'list') {
+  assert.equal(nestedHtmlListNodes[0].ordered, true)
+  assert.equal(nestedHtmlListNodes[0].items[0]?.blocks?.[0]?.kind, 'subitem', '嵌套 ul 应作为子列表项')
+}
+await checkRoundTrip('HTML 嵌套列表', nestedHtmlListMd)
+assert.ok(nodesToPreviewHtml(htmlListNodes).includes('<ul>'), '预览应输出列表')
+const twoHtmlListsMd = ['<ul>', '  <li>无序一</li>', '</ul>', '', '<ol>', '  <li>有序一</li>', '</ol>'].join('\n')
+const twoHtmlListNodes = await markdownToNodes(twoHtmlListsMd)
+assert.equal(twoHtmlListNodes.length, 2, '空行分隔的两个 HTML 列表应保持两个 list 节点')
+await checkRoundTrip('相邻 HTML 列表', twoHtmlListsMd)
+const mixedHtmlListMd = ['<ul>', '  <li>HTML 项</li>', '</ul>', '', '- Markdown 项'].join('\n')
+await checkRoundTrip('HTML 与 Markdown 列表相邻', mixedHtmlListMd)
+
 // 12. Mermaid：前端渲染的 PNG Base64 写入 one:Image，源码可还原
 const mermaidSource = 'graph TD\n  A[开始] --> B{判断}\n  B -->|是| C[结束]'
 const mermaidNodes: MdNode[] = [

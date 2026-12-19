@@ -388,6 +388,8 @@ function listItemXml(
   ordered: boolean,
   quoteDepth = 0,
   itemDepth = 1,
+  htmlSource?: string,
+  htmlList = false,
 ): string {
   const theme = opts.theme ?? DEFAULT_THEME
   const bodyStyleValue = bodyStyle(theme)
@@ -426,9 +428,14 @@ function listItemXml(
     xmlAttr('spaceBetween', theme.layout.oe.spaceBetween)
   // 顺序必须是 Meta 先于 List/T：OneNote 2013 schema 不接受 List 之后的 Meta。
   const breakMeta = item.breakBefore ? meta('omk-list-break', '1') : ''
+  const htmlMeta = htmlList
+    ? htmlSource
+      ? meta('omk-html-source', htmlSource)
+      : meta('omk-html-list', '1')
+    : ''
   const inner = isTask
-    ? tag + metaXml + markerMeta + breakMeta + list + textRun(item.html)
-    : metaXml + markerMeta + breakMeta + list + textRun(item.html)
+    ? tag + metaXml + markerMeta + breakMeta + htmlMeta + list + textRun(item.html)
+    : metaXml + markerMeta + breakMeta + htmlMeta + list + textRun(item.html)
   return `<one:OE${own} alignment="left"${spacing} quickStyleIndex="${isTask ? QS.task : ordered ? QS.ol : QS.ul}"${style}>${inner + children}</one:OE>`
 }
 
@@ -569,7 +576,7 @@ function nodeXml(
       const blockSpacing =
         xmlAttr('spaceBefore', theme.layout.code.blockSpacing.spaceBefore) +
         xmlAttr('spaceAfter', theme.layout.code.blockSpacing.spaceAfter)
-      return `<one:OE${own} alignment="left"${blockSpacing}>${meta('omk-type', `code-${node.lang}`)}${table}${oeChildrenXml(extraChildren)}</one:OE>`
+      return `<one:OE${own} alignment="left"${blockSpacing}>${meta('omk-type', `code-${node.lang}`)}${node.htmlSource ? meta('omk-html-source', node.htmlSource) : ''}${table}${oeChildrenXml(extraChildren)}</one:OE>`
     }
     case 'toc':
       return tocXml(node, ids, theme, quoteDepth, indentDepth)
@@ -661,7 +668,7 @@ function nodeXml(
       const spacing =
         xmlAttr('spaceBefore', theme.layout.table.blockSpacing.spaceBefore) +
         xmlAttr('spaceAfter', theme.layout.table.blockSpacing.spaceAfter)
-      return `<one:OE${own} alignment="left"${spacing}><one:Table${tableAttrs} bordersVisible="${theme.layout.table.bordersVisible ? 'true' : 'false'}" hasHeaderRow="false"><one:Columns>${colXml}</one:Columns>${rows}</one:Table>${oeChildrenXml(extraChildren)}</one:OE>`
+      return `<one:OE${own} alignment="left"${spacing}>${node.htmlSource ? meta('omk-html-source', node.htmlSource) : ''}<one:Table${tableAttrs} bordersVisible="${theme.layout.table.bordersVisible ? 'true' : 'false'}" hasHeaderRow="false"><one:Columns>${colXml}</one:Columns>${rows}</one:Table>${oeChildrenXml(extraChildren)}</one:OE>`
     }
     case 'math': {
       if (!node.display) return ''
@@ -734,6 +741,11 @@ function nodeXml(
       const availableWidth = Number.parseFloat(availableTableWidth(theme, quoteDepth, indentDepth))
       let imageWidth = image.width
       let imageHeight = image.height
+      // HTML <img> 的 px 尺寸先换算成 pt 作为占位尺寸；下载后再由加载项按 width/height Meta 精确设置
+      if (!node.image) {
+        if (node.width) imageWidth = Math.max(1, Math.round(node.width * 0.75 * 10) / 10)
+        if (node.height) imageHeight = Math.max(1, Math.round(node.height * 0.75 * 10) / 10)
+      }
       if (Number.isFinite(availableWidth) && imageWidth > availableWidth) {
         const scale = availableWidth / imageWidth
         imageWidth = Math.max(1, Math.round(imageWidth * scale * 10) / 10)
@@ -743,10 +755,12 @@ function nodeXml(
         xmlAttr('spaceBefore', theme.layout.image.blockSpacing.spaceBefore) +
         xmlAttr('spaceAfter', theme.layout.image.blockSpacing.spaceAfter)
       return (
-        `<one:OE${own} alignment="center"${spacing}>` +
+        `<one:OE${own} alignment="${node.align ?? 'center'}"${spacing}>` +
         meta('omk-type', 'image') +
         meta('omk-source', node.source) +
         meta('markdownaddin-image-src', node.src) +
+        (node.width ? meta('markdownaddin-image-width', String(node.width)) : '') +
+        (node.height ? meta('markdownaddin-image-height', String(node.height)) : '') +
         `<one:Image${imageAttrs} format="${image.format}">` +
         `<one:Size width="${imageWidth}" height="${imageHeight}" isSetByUser="true"/>` +
         `<one:Data>${image.data}</one:Data>` +
@@ -767,7 +781,20 @@ function listItemsXml(
 ): string {
   return lists
     .map((list) =>
-      list.items.map((item) => listItemXml(opts, ids, item, list.ordered, quoteDepth, itemDepth)).join(''),
+      list.items
+        .map((item, index) =>
+          listItemXml(
+            opts,
+            ids,
+            item,
+            list.ordered,
+            quoteDepth,
+            itemDepth,
+            index === 0 ? list.htmlSource : undefined,
+            list.htmlSource !== undefined,
+          ),
+        )
+        .join(''),
     )
     .join('')
 }

@@ -237,6 +237,8 @@ public sealed class MarkdownAddInBridge
 
     private const string TocPlaceholderPrefix = "https://markdownaddin.invalid/toc/";
     private const string ImageSrcMeta = "markdownaddin-image-src";
+    private const string ImageWidthMeta = "markdownaddin-image-width";
+    private const string ImageHeightMeta = "markdownaddin-image-height";
     private const double ImageMaxWidthPt = 520.0;
     private const double ImagePxToPt = 0.75;
     private const int ImageMaxBytes = 20 * 1024 * 1024;
@@ -300,11 +302,13 @@ public sealed class MarkdownAddInBridge
                     imageCache[src] = decoded;
                 }
                 if (decoded == null || decoded.Png.Length == 0) continue;
-                var naturalWidth = Math.Max(1, decoded.Width) * ImagePxToPt;
-                var naturalHeight = Math.Max(1, decoded.Height) * ImagePxToPt;
-                var scale = Math.Min(1.0, ImageMaxWidthPt / naturalWidth);
-                var width = Math.Max(1.0, Math.Round(naturalWidth * scale * 10.0) / 10.0);
-                var height = Math.Max(1.0, Math.Round(naturalHeight * scale * 10.0) / 10.0);
+                var targetWidthPx = ParsePositiveDouble(MetaContent(entry, ns, ImageWidthMeta));
+                var targetHeightPx = ParsePositiveDouble(MetaContent(entry, ns, ImageHeightMeta));
+                var (width, height) = ComputeResolvedSize(
+                    Math.Max(1, decoded.Width),
+                    Math.Max(1, decoded.Height),
+                    targetWidthPx,
+                    targetHeightPx);
                 var base64 = Convert.ToBase64String(decoded.Png);
 
                 var imageNode = entry.Element(ns + "Image");
@@ -320,9 +324,12 @@ public sealed class MarkdownAddInBridge
                     new XAttribute("height", height.ToString("0.###", CultureInfo.InvariantCulture)),
                     new XAttribute("isSetByUser", "true")));
                 imageNode.Add(new XElement(ns + "Data", base64));
-                entry.Elements(ns + "Meta")
-                    .FirstOrDefault(m => (string?)m.Attribute("name") == ImageSrcMeta)
-                    ?.Remove();
+                foreach (var meta in entry.Elements(ns + "Meta").ToList())
+                {
+                    var name = (string?)meta.Attribute("name");
+                    if (name == ImageSrcMeta || name == ImageWidthMeta || name == ImageHeightMeta)
+                        meta.Remove();
+                }
                 changed = true;
             }
             catch
@@ -336,6 +343,54 @@ public sealed class MarkdownAddInBridge
         UpdatePageContent(app, doc.ToString(SaveOptions.DisableFormatting));
         var readback = GetPageXml(app, target, OneNote.PageInfo.piBasic);
         return PageJson(target, PageName(readback) ?? string.Empty, readback, Modified(readback));
+    }
+
+    private static double? ParsePositiveDouble(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        if (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) && parsed > 0)
+            return parsed;
+        return null;
+    }
+
+    /// <summary>
+    /// 计算写入 OneNote 的图片尺寸（pt）：HTML width/height 以 px 指定，只给一边时按原图比例补齐；
+    /// 超过版心宽度时等比缩小。未指定尺寸时保持原始像素 → pt 换算。
+    /// </summary>
+    private static (double width, double height) ComputeResolvedSize(
+        int naturalWidthPx,
+        int naturalHeightPx,
+        double? requestedWidthPx,
+        double? requestedHeightPx)
+    {
+        double targetWidthPx;
+        double targetHeightPx;
+        if (requestedWidthPx.HasValue && requestedHeightPx.HasValue)
+        {
+            targetWidthPx = requestedWidthPx.Value;
+            targetHeightPx = requestedHeightPx.Value;
+        }
+        else if (requestedWidthPx.HasValue)
+        {
+            targetWidthPx = requestedWidthPx.Value;
+            targetHeightPx = naturalHeightPx * (requestedWidthPx.Value / naturalWidthPx);
+        }
+        else if (requestedHeightPx.HasValue)
+        {
+            targetHeightPx = requestedHeightPx.Value;
+            targetWidthPx = naturalWidthPx * (requestedHeightPx.Value / naturalHeightPx);
+        }
+        else
+        {
+            targetWidthPx = naturalWidthPx;
+            targetHeightPx = naturalHeightPx;
+        }
+        var width = targetWidthPx * ImagePxToPt;
+        var height = targetHeightPx * ImagePxToPt;
+        var scale = Math.Min(1.0, ImageMaxWidthPt / width);
+        return (
+            Math.Max(1.0, Math.Round(width * scale * 10.0) / 10.0),
+            Math.Max(1.0, Math.Round(height * scale * 10.0) / 10.0));
     }
 
     private static string? ResolveImagePath(string src, string baseDir)

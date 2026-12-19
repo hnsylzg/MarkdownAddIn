@@ -106,9 +106,18 @@ function readObject(oe: Element, warnings: string[]): { node: MdNode | null; pen
   if (type === 'list') return { node: null, pendingChildren }
   if (type?.startsWith('code-')) {
     // 只读取单格表格内的代码行；直接挂在代码块 OE 下的 OEChildren 是后续列表等块，不是代码内容
+    const htmlSource = metaValue(oe, 'omk-html-source')
     const lines = tableCellObjects(oe).map(toInline)
     if (lines.length === 0) warnings.push(`空代码块：${type}`)
-    return { pendingChildren, node: { kind: 'code', lang: type.slice('code-'.length), lines } }
+    return {
+      pendingChildren,
+      node: {
+        kind: 'code',
+        lang: type.slice('code-'.length),
+        lines,
+        ...(htmlSource !== null ? { htmlSource } : {}),
+      },
+    }
   }
   if (type === 'blockquote') {
     // 直接读取单元格下的 OE：段落保留为 Inline，列表/代码块等保留为子节点层级
@@ -184,7 +193,8 @@ function readObject(oe: Element, warnings: string[]): { node: MdNode | null; pen
         return first ? toInline(first) : { source: '', html: '' }
       }),
     )
-    return { pendingChildren, node: { kind: 'table', rows } }
+    const htmlSource = metaValue(oe, 'omk-html-source')
+    return { pendingChildren, node: { kind: 'table', rows, ...(htmlSource !== null ? { htmlSource } : {}) } }
   }
 
   if (type?.startsWith('heading-')) {
@@ -206,7 +216,14 @@ function readObject(oe: Element, warnings: string[]): { node: MdNode | null; pen
       if (metaValue(oe, 'omk-list-break') === '1') item.breakBefore = true
       // 任务项带 `one:Tag`；位于有序列表中的任务项同时带 `one:List/Number`
       if (tag) item.task = { done: tag.getAttribute('completed') !== 'false' }
-      return { pendingChildren, node: { kind: 'list', ordered, items: [item] } }
+      const htmlSourceMeta = metaValue(oe, 'omk-html-source')
+      const htmlListMarker = metaValue(oe, 'omk-html-list') !== null
+      // HTML 列表第一项保存原文；后续项用空串标记「同一 HTML 列表的续项」
+      const htmlSource = htmlSourceMeta !== null ? htmlSourceMeta : htmlListMarker ? '' : undefined
+      return {
+        pendingChildren,
+        node: { kind: 'list', ordered, items: [item], ...(htmlSource !== undefined ? { htmlSource } : {}) },
+      }
     }
     return { pendingChildren, node: { kind: 'paragraph', source, text: source, html: textHtml(oe) } }
   }
@@ -214,6 +231,19 @@ function readObject(oe: Element, warnings: string[]): { node: MdNode | null; pen
   // 无源码的 OE（页面标题、未知容器）不产生块，只继续处理其子节点
   if (type) warnings.push(`未识别的 omk-type：${type}`)
   return { ...container, pendingChildren }
+}
+
+/**
+ * 相邻列表项是否合并为同一个列表节点：
+ * - 普通 Markdown 列表项（无 htmlSource）继续合并；
+ * - HTML 列表只有后续续项（htmlSource 为空串）才能并入已有 HTML 列表，
+ *   新的 HTML 列表起点或 Markdown 列表不会与 HTML 列表混在一起。
+ */
+function canMergeListNodes(last: List, next: List): boolean {
+  const lastHtml = last.htmlSource !== undefined
+  const nextHtml = next.htmlSource !== undefined
+  if (lastHtml) return next.htmlSource === ''
+  return !nextHtml
 }
 
 /** 把一组平级的 OE 转成节点列表；连续的同类列表项合并为一个列表节点。 */
@@ -226,8 +256,10 @@ function walk(objects: Element[], warnings: string[]): MdNode[] {
       // 无源码容器（如顶层列表容器）里的子节点继续按平级处理；相邻列表容器仍合并为一个列表块
       for (const child of nested) {
         const last = nodes[nodes.length - 1]
-        if (isList(child) && last && isList(last)) last.items.push(...child.items)
-        else nodes.push(child)
+        if (isList(child) && last && isList(last) && canMergeListNodes(last, child)) {
+          last.items.push(...child.items)
+          if (child.htmlSource && !last.htmlSource) last.htmlSource = child.htmlSource
+        } else nodes.push(child)
       }
       continue
     }
@@ -248,8 +280,10 @@ function walk(objects: Element[], warnings: string[]): MdNode[] {
       }
       if (blocks.length > 0) node.items[0].blocks = blocks
       const last = nodes[nodes.length - 1]
-      if (last && isList(last)) last.items.push(...node.items)
-      else nodes.push(node)
+      if (last && isList(last) && canMergeListNodes(last, node)) {
+        last.items.push(...node.items)
+        if (node.htmlSource && !last.htmlSource) last.htmlSource = node.htmlSource
+      } else nodes.push(node)
       continue
     }
     nodes.push(node, ...nested)
@@ -318,7 +352,9 @@ export function nodesToMarkdown(nodes: MdNode[]): string {
         blocks.push(node.children.length ? `${node.source}\n\n${nodesToMarkdown(node.children)}` : node.source)
         break
       case 'code':
-        blocks.push(['```' + node.lang, ...node.lines.map((line) => line.source), '```'].join('\n'))
+        blocks.push(
+          node.htmlSource ?? ['```' + node.lang, ...node.lines.map((line) => line.source), '```'].join('\n'),
+        )
         break
       case 'blockquote': {
         const content: BlockquoteContent[] = node.blocks ?? [
@@ -348,13 +384,13 @@ export function nodesToMarkdown(nodes: MdNode[]): string {
         blocks.push(node.source || '---')
         break
       case 'list':
-        blocks.push(renderList(node.items, node.ordered, 0))
+        blocks.push(node.htmlSource ?? renderList(node.items, node.ordered, 0))
         break
       case 'table': {
         const row = (cells: Inline[]) => `| ${cells.map((cell) => cell.source.replace(/\|/g, '\\|')).join(' | ')} |`
         const lines = node.rows.map(row)
         if (lines.length > 0) lines.splice(1, 0, `| ${node.rows[0].map(() => '---').join(' | ')} |`)
-        blocks.push(lines.join('\n'))
+        blocks.push(node.htmlSource ?? lines.join('\n'))
         break
       }
       case 'math':

@@ -82,7 +82,7 @@ export type MdNode =
       /** 可选：把后续内容作为该标题的子节点（OneNote 大纲层级）。 */
       children: MdNode[]
     }
-  | { kind: 'code'; lang: string; lines: Inline[] }
+  | { kind: 'code'; lang: string; lines: Inline[]; /** 来自 HTML `<pre>`/`<code>` 时的原始 HTML 块，用于还原源码 */ htmlSource?: string }
   | {
       kind: 'blockquote'
       paragraphs: Inline[]
@@ -108,22 +108,28 @@ export type MdNode =
       /** 分隔线源码（如 `---`）。 */
       source: string
     }
-  | { kind: 'list'; ordered: boolean; items: ListItem[] }
+  | { kind: 'list'; ordered: boolean; items: ListItem[]; /** 来自 HTML `<ul>`/`<ol>` 时的原始 HTML 块，用于还原源码 */ htmlSource?: string }
   | { kind: 'mermaid'; source: string; image: MermaidImage | null }
   | { kind: 'markmap'; source: string; image: EmbeddedImage | null }
   | {
       kind: 'image'
-      /** 原始 Markdown 图片语法。 */
+      /** 原始 Markdown 图片语法或 HTML `<img>` 标签。 */
       source: string
       /** 图片路径（相对 Markdown 文件或绝对路径）。 */
       src: string
       alt: string
       title?: string
+      /** HTML `<img width>` / style width 指定的显示宽度（px）。 */
+      width?: number
+      /** HTML `<img height>` / style height 指定的显示高度（px）。 */
+      height?: number
+      /** HTML `<img align>` 指定的对齐方式；未指定时按原有居中渲染。 */
+      align?: 'left' | 'center' | 'right'
       /** 宿主解析本地图片后填充；未解析时为 null，由 builder 写入占位图。 */
       image: EmbeddedImage | null
     }
   /** `rows[r][c]`；第一行视为表头。 */
-  | { kind: 'table'; rows: Inline[][] }
+  | { kind: 'table'; rows: Inline[][]; /** 来自 HTML `<table>` 时的原始 HTML 块，用于还原源码 */ htmlSource?: string }
   | { kind: 'math'; display: boolean; source: string; tex: string; html: string }
 
 export const ONE_NAMESPACE = 'http://schemas.microsoft.com/office/onenote/2013/onenote'
