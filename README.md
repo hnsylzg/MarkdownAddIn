@@ -2,6 +2,8 @@
 
 在 OneNote 页面中直接编辑和转换 Markdown 的 COM 加载项：将 Markdown 源码**原地渲染**为 OneNote 排版，或将已渲染内容**原地还原**为 Markdown 源码，并支持 Markdown 文件的导入与导出。
 
+![MarkdownAddIn 在 OneNote 中渲染 Markdown 的效果](docs/images/readme-sample.png)
+
 加载项通过隐藏的 WebView2 完成 Markdown 与 OneNote 页面 XML 之间的转换，再由 COM 写回当前页面。渲染时会在页面中写入 `omk-source` 等元数据并按锚点复用 `objectID`，因此重复转换、修改、插入或删除内容时都能增量同步，不会重复追加整页内容。
 
 ## 功能特性
