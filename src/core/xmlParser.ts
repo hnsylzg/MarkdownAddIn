@@ -327,9 +327,23 @@ export function nodesToMarkdown(nodes: MdNode[]): string {
         .split('\n')
         .map((line, index) => (index === 0 ? line : line ? `${continuationIndent}${line}` : ''))
         .join('\n')}`
-      let block = own
       const itemBlocks = item.blocks ?? []
+      let block: string
       let blockIndex = 0
+      // 首块是块级元素（heading/blockquote/code 等）：列表标记直接放在首块第一行前
+      if (item.source === '' && item.html === '' && itemBlocks[0]?.kind === 'node') {
+        const firstLines = nodesToMarkdown([itemBlocks[0].node]).split('\n')
+        // 个别块节点的 source 取自原始行，可能仍带 `- ` 列表标记，这里先去掉再统一加回
+        const firstLine = (firstLines[0] ?? '').replace(/^[ \t]*(?:[-+*]|\d+[.)])[ \t]+/, '')
+        block = `${indent}${marker}${firstLine}`
+        for (let lineIndex = 1; lineIndex < firstLines.length; lineIndex++) {
+          const line = firstLines[lineIndex]!
+          block += line ? `\n${continuationIndent}${line}` : '\n'
+        }
+        blockIndex = 1
+      } else {
+        block = own
+      }
       while (blockIndex < itemBlocks.length) {
         const current = itemBlocks[blockIndex]!
         if (current.kind === 'subitem') {

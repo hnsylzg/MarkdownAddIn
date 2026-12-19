@@ -17,6 +17,8 @@ export type ListItemBlock =
 export interface ListItem {
   source: string
   html: string
+  /** 列表项以标题开头时（如 `- # 标题`）保留标题级别，渲染为带列表标记的标题行。 */
+  headingLevel?: number
   /** 本项自身的标记类型；混排的有序/无序/任务列表按项分别记录。 */
   ordered?: boolean
   /** 有序列表项的原始编号标记，如 `2.` / `1)`（用于还原源码）。 */

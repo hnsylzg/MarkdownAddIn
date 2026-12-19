@@ -530,6 +530,45 @@ const interleavedListMd = [
   '  最后的段落',
 ].join('\n')
 await checkRoundTrip('列表项内段落与子列表顺序', interleavedListMd)
+// 列表项以块级元素开头：heading 合并进列表项，blockquote/code 作为块子节点并正确还原
+const blockListMd = ['- # 一级标题测试', '- > 二级标题：列表与引用', '- ```', '  dsadsadsadsadsa', '', '  ```'].join('\n')
+const blockListNodes = await markdownToNodes(blockListMd)
+assert.equal(blockListNodes.length, 1, '块级内容的列表应解析为一个 list 节点')
+assert.equal(blockListNodes[0]?.kind, 'list')
+if (blockListNodes[0]?.kind === 'list') {
+  const items = blockListNodes[0].items
+  assert.equal(items.length, 3, '列表项数量应为 3')
+  assert.equal(items[0]?.source, '# 一级标题测试', '标题列表项源码应去掉列表标记')
+  assert.equal(items[0]?.headingLevel, 1, '标题列表项应保留标题级别')
+  assert.equal(items[0]?.blocks?.length ?? 0, 0, '标题应合并进列表项而不是作为子块')
+  const secondBlock = items[1]?.blocks?.[0]
+  assert.equal(secondBlock?.kind === 'node' ? secondBlock.node.kind : '', 'blockquote', '引用块列表项应保留块子节点')
+  const thirdBlock = items[2]?.blocks?.[0]
+  assert.equal(thirdBlock?.kind === 'node' ? thirdBlock.node.kind : '', 'code', '代码块列表项应保留代码子节点')
+}
+const blockListCase = await checkRoundTrip('列表项以块级元素开头', blockListMd)
+const blockListDoc = parse(blockListCase.xml)
+const blockListOes = Array.from(blockListDoc.getElementsByTagName('*')).filter(
+  (el) =>
+    el.localName === 'OE' &&
+    Array.from(el.children).some((child) => child.localName === 'T' && (child.textContent ?? '').includes('一级标题测试')),
+)
+assert.equal(blockListOes.length, 1, '标题列表项应只渲染一个 OE')
+assert.ok(
+  Array.from(blockListOes[0]!.children).some((child) => child.localName === 'List'),
+  '标题列表项应保留列表标记',
+)
+assert.equal(blockListOes[0]!.getAttribute('quickStyleIndex'), '2', '标题列表项应使用 h1 快速样式')
+assert.ok(
+  !Array.from(blockListOes[0]!.children).some((child) => child.localName === 'OEChildren'),
+  '标题列表项不应再挂重复的标题子块',
+)
+const blockListPreview = nodesToPreviewHtml(blockListNodes)
+assert.ok(blockListPreview.includes('<li><h1>一级标题测试</h1></li>'), '预览中标题列表项应保留 h1 标记')
+assert.ok(blockListPreview.includes('<li><blockquote>'), '预览中引用块列表项应保留 blockquote')
+assert.ok(blockListPreview.includes('<pre data-lang="">'), '预览中代码块列表项应保留 pre')
+await checkRoundTrip('列表项以图片开头', '- ![alt](a.png)')
+await checkRoundTrip('列表项以表格开头', '- | a | b |\n  | --- | --- |\n  | 1 | 2 |')
 {
   const quoteNs = 'http://schemas.microsoft.com/office/onenote/2013/onenote'
   const quoteDoc = parse(quoteCase.xml)

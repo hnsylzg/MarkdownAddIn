@@ -1319,11 +1319,16 @@ async function readList(
       // 任务标记 `[x] ` 不属于渲染内容，去掉后重新解析行内节点
       item.html = task ? await renderInline(markdownInline(text), theme) : first.html
       if (task) item.task = { done: task.done }
+    } else if (first?.kind === 'heading') {
+      // 列表项以标题开头（`- # 标题`）：去掉原始行里的列表标记，把标题合并进列表项本身
+      item.source = first.source.replace(/^[ \t]*(?:[-+*]|\d+[.)])[ \t]+/, '')
+      item.html = first.html
+      item.headingLevel = first.level
     }
     // 首段之后的子列表项和附加块按源码顺序保存，避免段落与子列表交错时顺序丢失
     const blocks: ListItemBlock[] = []
     for (const node of nodes) {
-      if (first?.kind === 'paragraph' && node === first) continue
+      if ((first?.kind === 'paragraph' || first?.kind === 'heading') && node === first) continue
       if (node.kind === 'list') {
         for (const subitem of node.items) blocks.push({ kind: 'subitem', item: subitem })
       } else {
@@ -1461,10 +1466,19 @@ export function nodesToPreviewHtml(nodes: MdNode[]): string {
   const listHtml = (items: ListItem[], fallbackOrdered: boolean): string => {
     const tag = items[0]?.ordered ?? fallbackOrdered ? 'ol' : 'ul'
     return `<${tag}>${items
-      .map(
-        (item) =>
-          `<li>${item.task ? `<input type="checkbox" disabled${item.task.done ? ' checked' : ''}/> ` : ''}${mathForPreview(item.html)}${renderItemBlocks(item)}</li>`,
-      )
+      .map((item) => {
+        let content: string
+        if (item.headingLevel) {
+          const level = Math.min(6, Math.max(1, item.headingLevel))
+          content = `<h${level}>${mathForPreview(item.html)}</h${level}>`
+        } else {
+          const task = item.task
+            ? `<input type="checkbox" disabled${item.task.done ? ' checked' : ''}/> `
+            : ''
+          content = `${task}${mathForPreview(item.html)}`
+        }
+        return `<li>${content}${renderItemBlocks(item)}</li>`
+      })
       .join('')}</${tag}>`
   }
   const renderItemBlocks = (item: ListItem): string => {

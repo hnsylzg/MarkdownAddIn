@@ -393,7 +393,35 @@ function listItemXml(
 ): string {
   const theme = opts.theme ?? DEFAULT_THEME
   const bodyStyleValue = bodyStyle(theme)
-  const style = bodyStyleValue ? ` style="${escapeXmlAttribute(bodyStyleValue)}"` : ''
+  const headingLevel = item.headingLevel ? Math.min(6, Math.max(1, item.headingLevel)) : undefined
+  const nativeHeading = theme.headingMode === 'native'
+  const headingQuickStyle = headingLevel
+    ? nativeHeading
+      ? headingLevel === 1
+        ? QS.h1
+        : headingLevel === 2
+          ? QS.h2
+          : headingLevel === 3
+            ? QS.h3
+            : headingLevel === 4
+              ? QS.h4
+              : headingLevel === 5
+                ? QS.h5
+                : QS.h6
+      : headingLevel === 1
+        ? QS.h1
+        : headingLevel === 2
+          ? QS.h2
+          : QS.p
+    : undefined
+  const headingStyleValue = headingLevel && !nativeHeading ? headingStyle(theme, headingLevel) : ''
+  const styleValue = headingLevel ? headingStyleValue : bodyStyleValue
+  const style = styleValue ? ` style="${escapeXmlAttribute(styleValue)}"` : ''
+  const itemHtml = headingLevel
+    ? nativeHeading
+      ? item.html
+      : `<span style='${theme.inline.heading}'>${item.html}</span>`
+    : item.html
   const isTask = item.task !== undefined
   const markerSize = theme.font.listMarkerSize
   const markerFont = theme.font.listMarkerFont
@@ -434,9 +462,10 @@ function listItemXml(
       : meta('omk-html-list', '1')
     : ''
   const inner = isTask
-    ? tag + metaXml + markerMeta + breakMeta + htmlMeta + list + textRun(item.html)
-    : metaXml + markerMeta + breakMeta + htmlMeta + list + textRun(item.html)
-  return `<one:OE${own} alignment="left"${spacing} quickStyleIndex="${isTask ? QS.task : ordered ? QS.ol : QS.ul}"${style}>${inner + children}</one:OE>`
+    ? tag + metaXml + markerMeta + breakMeta + htmlMeta + list + textRun(itemHtml)
+    : metaXml + markerMeta + breakMeta + htmlMeta + list + textRun(itemHtml)
+  const quickStyle = headingQuickStyle ?? (isTask ? QS.task : ordered ? QS.ol : QS.ul)
+  return `<one:OE${own} alignment="left"${spacing} quickStyleIndex="${quickStyle}"${style}>${inner + children}</one:OE>`
 }
 
 /** 结构块锚点：块内第一个 omk-source；引用块没有段落时取子块的第一个源码。 */
