@@ -548,8 +548,14 @@ function nodeXml(
 ): string {
   const theme = opts.theme ?? DEFAULT_THEME
   switch (node.kind) {
-    case 'paragraph':
-      return simpleObject(ids, theme, QS.p, '', textContent(node.source, node.html), node.source, extraChildren, node.align ?? 'left')
+    case 'paragraph': {
+      const ownChildren = node.children?.length
+        ? () => paragraphChildrenXml(node.children ?? [], opts, ids, quoteDepth, indentDepth + 1)
+        : undefined
+      const children =
+        ownChildren && extraChildren ? () => `${ownChildren()}${extraChildren()}` : (ownChildren ?? extraChildren)
+      return simpleObject(ids, theme, QS.p, '', textContent(node.source, node.html), node.source, children, node.align ?? 'left')
+    }
     case 'heading':
       return headingXml(opts, ids, node, extraChildren, quoteDepth, indentDepth)
     case 'code': {
@@ -628,7 +634,7 @@ function nodeXml(
       )
       const spaceBefore = nested ? quote.blockSpacing.spaceBeforeNested : quote.blockSpacing.spaceBefore
       const spacing = xmlAttr('spaceBefore', spaceBefore) + xmlAttr('spaceAfter', quote.blockSpacing.spaceAfter)
-      return `<one:OE${own} alignment="left"${spacing}>${meta('omk-type', 'blockquote')}${table}${oeChildrenXml(extraChildren)}</one:OE>`
+      return `<one:OE${own} alignment="left"${spacing}>${meta('omk-type', 'blockquote')}${node.htmlSource ? meta('omk-html-source', node.htmlSource) : ''}${table}${oeChildrenXml(extraChildren)}</one:OE>`
     }
     case 'table': {
       const columns = Math.max(1, ...node.rows.map((row) => row.length))
@@ -795,6 +801,122 @@ function listItemsXml(
           ),
         )
         .join(''),
+    )
+    .join('')
+}
+
+function listBulletPrefix(item: ListItem, ordered: boolean, index: number): string {
+  if (item.task) return item.task.done ? '[x] ' : '[ ] '
+  if (ordered) {
+    const marker = item.marker && /^\d+[.)]$/.test(item.marker) ? item.marker : `${index + 1}.`
+    return `${marker} `
+  }
+  return '• '
+}
+
+/**
+ * 脚注续段里的列表项：不写 `one:List`，用文本项目符号的缩进子段落显示。
+ * 直接子列表的原生列表符号会悬挂到父段落左缘，看起来没有缩进；嵌套一层容器又会多出一空行。
+ */
+function footnoteListItemXml(
+  opts: BuildOptions,
+  ids: ObjectIds,
+  item: ListItem,
+  ordered: boolean,
+  index: number,
+  quoteDepth: number,
+  itemDepth: number,
+  htmlSource?: string,
+  htmlList = false,
+): string {
+  const theme = opts.theme ?? DEFAULT_THEME
+  const bodyStyleValue = bodyStyle(theme)
+  const style = bodyStyleValue ? ` style="${escapeXmlAttribute(bodyStyleValue)}"` : ''
+  const own = objectAttrs(ids, item.source)
+  const spacing =
+    xmlAttr('spaceBefore', theme.layout.oe.spaceBefore) +
+    xmlAttr('spaceAfter', theme.layout.oe.spaceAfter) +
+    xmlAttr('spaceBetween', theme.layout.oe.spaceBetween)
+  const orderedMeta = ordered ? meta('omk-footnote-list-ordered', '1') : ''
+  const htmlMeta = htmlList ? (htmlSource ? meta('omk-html-source', htmlSource) : meta('omk-html-list', '1')) : ''
+  const nestedLayout =
+    xmlAttr('listSpacing', theme.layout.list.nested.listSpacing) +
+    xmlAttr('listAlignment', theme.layout.list.nested.listAlignment)
+  let subIndex = 0
+  const childContent = (item.blocks ?? [])
+    .map((block) => {
+      if (block.kind === 'subitem') {
+        const subOrdered = block.item.ordered ?? ordered
+        const xml = footnoteListItemXml(
+          opts,
+          ids,
+          block.item,
+          subOrdered,
+          subIndex,
+          quoteDepth,
+          itemDepth + 1,
+        )
+        if (subOrdered) subIndex++
+        return xml
+      }
+      subIndex = 0
+      return nodeXml(block.node as NonListMdNode, opts, ids, undefined, quoteDepth, itemDepth + 1)
+    })
+    .join('')
+  const children = childContent
+    ? `<one:OEChildren><one:ChildOELayout${nestedLayout}/>${childContent}</one:OEChildren>`
+    : ''
+  const quickStyle = item.task ? QS.task : ordered ? QS.ol : QS.ul
+  const inner =
+    meta('omk-source', item.source) +
+    meta('omk-type', 'footnote-list-item') +
+    orderedMeta +
+    htmlMeta +
+    textRun(escapeHtmlText(listBulletPrefix(item, ordered, index)) + item.html)
+  return `<one:OE${own} alignment="left"${spacing} quickStyleIndex="${quickStyle}"${style}>${inner}${children}</one:OE>`
+}
+
+function footnoteListItemsXml(
+  lists: ListNode[],
+  opts: BuildOptions,
+  ids: ObjectIds,
+  quoteDepth = 0,
+  itemDepth = 1,
+): string {
+  return lists
+    .map((list) =>
+      list.items
+        .map((item, index) =>
+          footnoteListItemXml(
+            opts,
+            ids,
+            item,
+            list.ordered,
+            index,
+            quoteDepth,
+            itemDepth,
+            index === 0 ? list.htmlSource : undefined,
+            list.htmlSource !== undefined,
+          ),
+        )
+        .join(''),
+    )
+    .join('')
+}
+
+/** 段落（脚注第一段）的子块：列表用带缩进的文本项目符号，其余按普通块渲染。 */
+function paragraphChildrenXml(
+  nodes: MdNode[],
+  opts: BuildOptions,
+  ids: ObjectIds,
+  quoteDepth: number,
+  indentDepth: number,
+): string {
+  return nodes
+    .map((node) =>
+      node.kind === 'list'
+        ? footnoteListItemsXml([node], opts, ids, quoteDepth, indentDepth)
+        : nodeXml(node as NonListMdNode, opts, ids, undefined, quoteDepth, indentDepth),
     )
     .join('')
 }

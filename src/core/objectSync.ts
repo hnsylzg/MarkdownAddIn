@@ -137,6 +137,7 @@ export function sourcesFromNodes(nodes: MdNode[]): string[] {
       switch (node.kind) {
         case 'paragraph':
           result.push(node.source)
+          if (node.children?.length) visit(node.children)
           break
         case 'heading':
           result.push(node.source)

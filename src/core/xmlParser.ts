@@ -139,7 +139,11 @@ function readObject(oe: Element, warnings: string[]): { node: MdNode | null; pen
         }
       })
     }
-    return { pendingChildren, node: { kind: 'blockquote', paragraphs, children, blocks } }
+    const htmlSource = metaValue(oe, 'omk-html-source')
+    return {
+      pendingChildren,
+      node: { kind: 'blockquote', paragraphs, children, blocks, ...(htmlSource !== null ? { htmlSource } : {}) },
+    }
   }
   if (type === 'toc') {
     return { pendingChildren, node: { kind: 'toc', source: source ?? '[toc]', entries: [] } }
@@ -205,6 +209,17 @@ function readObject(oe: Element, warnings: string[]): { node: MdNode | null; pen
     }
   }
 
+  if (type === 'footnote-list-item') {
+    const ordered = metaValue(oe, 'omk-footnote-list-ordered') === '1'
+    const item: ListItem = { source: source ?? '', html: textHtml(oe), ordered }
+    const htmlSourceMeta = metaValue(oe, 'omk-html-source')
+    const htmlListMarker = metaValue(oe, 'omk-html-list') !== null
+    const htmlSource = htmlSourceMeta !== null ? htmlSourceMeta : htmlListMarker ? '' : undefined
+    return {
+      pendingChildren,
+      node: { kind: 'list', ordered, items: [item], ...(htmlSource !== undefined ? { htmlSource } : {}) },
+    }
+  }
   if (source !== null) {
     const list = childByLocalName(oe, 'List')
     const tag = childByLocalName(oe, 'Tag')
@@ -346,7 +361,9 @@ export function nodesToMarkdown(nodes: MdNode[]): string {
   for (const node of nodes) {
     switch (node.kind) {
       case 'paragraph':
-        blocks.push(node.source)
+        blocks.push(
+          node.children?.length ? `${node.source}\n\n${nodesToMarkdown(node.children)}` : node.source,
+        )
         break
       case 'heading':
         blocks.push(node.children.length ? `${node.source}\n\n${nodesToMarkdown(node.children)}` : node.source)
@@ -357,6 +374,10 @@ export function nodesToMarkdown(nodes: MdNode[]): string {
         )
         break
       case 'blockquote': {
+        if (node.htmlSource) {
+          blocks.push(node.htmlSource)
+          break
+        }
         const content: BlockquoteContent[] = node.blocks ?? [
           ...node.paragraphs.map((paragraph) => ({ kind: 'paragraph' as const, paragraph })),
           ...node.children.map((child) => ({ kind: 'node' as const, node: child })),

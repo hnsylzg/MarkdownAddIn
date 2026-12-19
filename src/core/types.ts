@@ -71,6 +71,8 @@ export type MdNode =
       html: string
       /** 来自 `<div align="center">` 等 HTML 块时的段落对齐方式。 */
       align?: 'left' | 'center' | 'right'
+      /** 脚注续段等附属块：在 OneNote 中作为该段落的子块（缩进一级）渲染。 */
+      children?: MdNode[]
     }
   | {
       kind: 'heading'
@@ -90,6 +92,8 @@ export type MdNode =
       children: MdNode[]
       /** 与源码顺序一致的引用内容块（段落与子块交错时的真实顺序）。 */
       blocks?: BlockquoteContent[]
+      /** 来自脚注续段的引用块等场景时保留的原始源码，用于还原 */
+      htmlSource?: string
     }
   | {
       kind: 'toc'

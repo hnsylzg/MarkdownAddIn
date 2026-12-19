@@ -499,10 +499,28 @@ function mathInlineRule(state: StateInline, silent: boolean): boolean {
   return true
 }
 
+function stripFootnoteIndent(raw: string): string {
+  let removed = 0
+  let offset = 0
+  while (offset < raw.length && removed < 4) {
+    const ch = raw[offset]
+    if (ch === ' ') {
+      removed++
+      offset++
+    } else if (ch === '\t') {
+      removed += 4 - (removed % 4)
+      offset++
+    } else break
+  }
+  return raw.slice(offset)
+}
+
 /**
  * 脚注定义 `[^1]: 文本` 与 markdown-it 的链接引用定义语法冲突。
  * 在 reference 规则之前接管它，按普通段落输出；markdown-it 已经处理过列表/引用嵌套上下文，
  * 因此缩进列表、引用块等位置都能正确识别，也不会进入代码围栏/缩进代码块。
+ * 支持多段脚注：空行后缩进 >=4 空格的续段按标准 Markdown 块解析（段落、列表等），
+ * 原始缩进源码通过 token.map 保留，还原时与输入一致。
  */
 function footnoteDefinitionRule(state: StateBlock, startLine: number, endLine: number, silent: boolean): boolean {
   if (state.sCount[startLine]! - state.blkIndent >= 4) return false
@@ -515,9 +533,29 @@ function footnoteDefinitionRule(state: StateBlock, startLine: number, endLine: n
   const oldParentType = state.parentType
   state.parentType = 'paragraph'
   let nextLine = startLine + 1
-  for (; nextLine < endLine && !state.isEmpty(nextLine); nextLine++) {
-    if (state.sCount[nextLine]! - state.blkIndent > 3) continue
-    if (state.sCount[nextLine]! < 0) continue
+  let firstEnd = -1
+  let continuationStart = -1
+  while (nextLine < endLine) {
+    if (state.isEmpty(nextLine)) {
+      // 多段脚注：空行后仍缩进 >=4 空格的内容属于脚注续段，否则脚注定义到此结束
+      let probe = nextLine + 1
+      while (probe < endLine && state.isEmpty(probe)) probe++
+      if (probe >= endLine || state.sCount[probe]! - state.blkIndent < 4) break
+      if (continuationStart < 0) {
+        firstEnd = nextLine
+        continuationStart = probe
+      }
+      nextLine = probe
+      continue
+    }
+    if (state.sCount[nextLine]! - state.blkIndent > 3) {
+      nextLine++
+      continue
+    }
+    if (state.sCount[nextLine]! < 0) {
+      nextLine++
+      continue
+    }
     let terminate = false
     for (const rule of terminatorRules) {
       if (rule(state, nextLine, endLine, true)) {
@@ -526,18 +564,45 @@ function footnoteDefinitionRule(state: StateBlock, startLine: number, endLine: n
       }
     }
     if (terminate) break
+    nextLine++
   }
   state.parentType = oldParentType
-
-  const content = state.getLines(startLine, nextLine, state.blkIndent, false).trim()
+  if (firstEnd < 0) firstEnd = nextLine
   state.line = nextLine
+
+  // 第一段：保留 `[^id]:` 前缀，展示内容去掉无空行续行的 4 空格缩进
+  const firstLines = state.getLines(startLine, firstEnd, state.blkIndent, false).split('\n')
+  const firstContent = firstLines
+    .map((raw, index) => (index === 0 ? raw : stripFootnoteIndent(raw)))
+    .join('\n')
+    .trim()
   const tokenOpen = state.push('paragraph_open', 'p', 1)
-  tokenOpen.map = [startLine, state.line]
+  tokenOpen.map = [startLine, firstEnd]
+  tokenOpen.meta = { footnoteDefinition: true }
   const tokenInline = state.push('inline', '', 0)
-  tokenInline.content = content
-  tokenInline.map = [startLine, state.line]
+  tokenInline.content = firstContent
+  tokenInline.map = [startLine, firstEnd]
   tokenInline.children = []
   state.push('paragraph_close', 'p', -1)
+
+  // 续段：去掉脚注续段缩进后按标准 Markdown 块解析，并把 token.map 映射回原始行号
+  if (continuationStart >= 0 && continuationStart < nextLine) {
+    const continuationMarkdown = state
+      .getLines(continuationStart, nextLine, state.blkIndent, false)
+      .split('\n')
+      .map(stripFootnoteIndent)
+      .join('\n')
+    const nestedTokens: Token[] = []
+    state.md.block.parse(continuationMarkdown, state.md, state.env, nestedTokens)
+    for (const nested of nestedTokens) {
+      if (nested.map) nested.map = [nested.map[0] + continuationStart, nested.map[1] + continuationStart]
+      if (nested.level === 0) {
+        const meta = nested.meta && typeof nested.meta === 'object' ? nested.meta : {}
+        nested.meta = { ...meta, footnoteContinuation: true }
+      }
+      state.tokens.push(nested)
+    }
+  }
   return true
 }
 
@@ -854,6 +919,28 @@ function stripBlockquoteMarkers(text: string, depth: number): string {
     .join('\n')
 }
 
+interface FootnoteContinuationMeta {
+  footnoteContinuation?: boolean
+  footnoteDefinition?: boolean
+}
+
+function isFootnoteContinuationToken(token: Token | undefined): boolean {
+  const meta = token?.meta as FootnoteContinuationMeta | null | undefined
+  return meta?.footnoteContinuation === true
+}
+
+function isFootnoteDefinitionToken(token: Token | undefined): boolean {
+  const meta = token?.meta as FootnoteContinuationMeta | null | undefined
+  return meta?.footnoteDefinition === true
+}
+
+/** 按 token.map 从原始行取回源码（保留脚注续段等原始缩进）。 */
+function rawSourceForMap(map: [number, number] | null | undefined, quoteDepth: number): string | undefined {
+  if (!map) return undefined
+  const raw = state.lines.slice(map[0], map[1]).join('\n').replace(/\s+$/, '')
+  return quoteDepth > 0 ? stripBlockquoteMarkers(raw, quoteDepth) : raw
+}
+
 async function readBlocks(
   tokens: Token[],
   start: number,
@@ -863,13 +950,26 @@ async function readBlocks(
   ranges?: Array<{ start: number; end: number } | null>,
 ): Promise<{ nodes: MdNode[]; next: number }> {
   const nodes: MdNode[] = []
+  let footnoteParagraph: Extract<MdNode, { kind: 'paragraph' }> | null = null
   let i = start
   while (i < tokens.length && tokens[i].type !== endType) {
-    const tokenMap = tokens[i]?.map
+    const token = tokens[i]
+    const tokenMap = token?.map
     const result = await readBlock(tokens, i, theme, quoteDepth)
     if (result.node) {
-      nodes.push(result.node)
-      ranges?.push(tokenMap ? { start: tokenMap[0], end: tokenMap[1] } : null)
+      if (isFootnoteContinuationToken(token) && footnoteParagraph) {
+        if (!footnoteParagraph.children) footnoteParagraph.children = []
+        footnoteParagraph.children.push(result.node)
+        if (ranges && tokenMap && ranges.length > 0) {
+          const lastRange = ranges[ranges.length - 1]
+          if (lastRange) lastRange.end = Math.max(lastRange.end, tokenMap[1])
+        }
+      } else {
+        nodes.push(result.node)
+        ranges?.push(tokenMap ? { start: tokenMap[0], end: tokenMap[1] } : null)
+        footnoteParagraph =
+          result.node.kind === 'paragraph' && isFootnoteDefinitionToken(token) ? result.node : null
+      }
     }
     i = result.next
   }
@@ -883,10 +983,7 @@ async function readBlock(
   quoteDepth = 0,
 ): Promise<BlockResult> {
   const token = tokens[i]
-  const sourceOf = (t: Token) => {
-    const raw = t.map ? state.lines.slice(t.map[0], t.map[1]).join('\n').replace(/\s+$/, '') : t.content
-    return quoteDepth > 0 ? stripBlockquoteMarkers(raw, quoteDepth) : raw
-  }
+  const sourceOf = (t: Token) => rawSourceForMap(t.map, quoteDepth) ?? t.content
 
   switch (token.type) {
     case 'heading_open': {
@@ -943,8 +1040,14 @@ async function readBlock(
       if (lang.toLowerCase() === 'mermaid') return { node: { kind: 'mermaid', source: code, image: null }, next: i + 1 }
       if (lang.toLowerCase() === 'markmap') return { node: { kind: 'markmap', source: code, image: null }, next: i + 1 }
       const htmlLines = await highlightLines(code, lang, theme)
+      const htmlSource = isFootnoteContinuationToken(token) && token.map ? sourceOf(token) : undefined
       return {
-        node: { kind: 'code', lang, lines: code.split('\n').map((source, index) => ({ source, html: htmlLines[index] ?? '' })) },
+        node: {
+          kind: 'code',
+          lang,
+          lines: code.split('\n').map((source, index) => ({ source, html: htmlLines[index] ?? '' })),
+          ...(htmlSource !== undefined ? { htmlSource } : {}),
+        },
         next: i + 1,
       }
     }
@@ -980,7 +1083,17 @@ async function readBlock(
           blocks.push({ kind: 'node', node, ...extra })
         }
       }
-      return { node: { kind: 'blockquote', paragraphs, children, blocks }, next }
+      const htmlSource = isFootnoteContinuationToken(token) && token.map ? sourceOf(token) : undefined
+      return {
+        node: {
+          kind: 'blockquote',
+          paragraphs,
+          children,
+          blocks,
+          ...(htmlSource !== undefined ? { htmlSource } : {}),
+        },
+        next,
+      }
     }
     case 'bullet_list_open':
     case 'ordered_list_open': {
@@ -1007,7 +1120,8 @@ async function readBlock(
           cell = null
         }
       }
-      return { node: { kind: 'table', rows }, next: j + 1 }
+      const htmlSource = isFootnoteContinuationToken(token) && token.map ? sourceOf(token) : undefined
+      return { node: { kind: 'table', rows, ...(htmlSource !== undefined ? { htmlSource } : {}) }, next: j + 1 }
     }
     case 'html_block': {
       // html 选项开启后块级 HTML 会变成 html_block：解析常见的居中容器（div/p/center）、
@@ -1174,6 +1288,9 @@ async function readList(
   quoteDepth = 0,
 ): Promise<{ nodes: MdNode; next: number }> {
   const close = ordered ? 'ordered_list_close' : 'bullet_list_close'
+  const listToken = tokens[open]
+  const htmlSource =
+    isFootnoteContinuationToken(listToken) && listToken?.map ? rawSourceForMap(listToken.map, quoteDepth) : undefined
   const items: ListItem[] = []
   let i = open + 1
   while (i < tokens.length && tokens[i].type !== close) {
@@ -1231,7 +1348,10 @@ async function readList(
     items.push(item)
     i = next
   }
-  return { nodes: { kind: 'list', ordered, items }, next: Math.min(i + 1, tokens.length) }
+  return {
+    nodes: { kind: 'list', ordered, items, ...(htmlSource !== undefined ? { htmlSource } : {}) },
+    next: Math.min(i + 1, tokens.length),
+  }
 }
 
 const inlineParser = createMarkdownIt()
@@ -1370,8 +1490,12 @@ export function nodesToPreviewHtml(nodes: MdNode[]): string {
   return nodes
     .map((node) => {
       switch (node.kind) {
-        case 'paragraph':
-          return `<p${node.align ? ` style="text-align:${node.align}"` : ''}>${mathForPreview(node.html)}</p>`
+        case 'paragraph': {
+          const children = node.children?.length
+            ? `<div class="footnote-children" style="margin-left:2em">${nodesToPreviewHtml(node.children)}</div>`
+            : ''
+          return `<p${node.align ? ` style="text-align:${node.align}"` : ''}>${mathForPreview(node.html)}</p>${children}`
+        }
         case 'heading':
           return `<h${node.level}>${mathForPreview(node.html)}</h${node.level}>`
         case 'code':

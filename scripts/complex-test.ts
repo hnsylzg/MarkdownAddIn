@@ -637,6 +637,95 @@ const footnoteDefMd = '这是一个脚注引用的示例[^1]。\n\n[^1]: 这是�
 const footnoteDefCase = await checkRoundTrip('脚注定义保留', footnoteDefMd)
 assert.ok(footnoteDefCase.xml.includes('这是脚注文本。'), '脚注定义文字不应丢失')
 assert.ok(footnoteDefCase.xml.includes('[^1]: 这是脚注文本。'), '脚注定义源码应保留在渲染内容中')
+// 多段脚注：空行 + 4 空格缩进的续段属于脚注定义，不应被解析成代码块
+const multiFootnoteMd = [
+  '这是一个脚注引用的示例[^1]。',
+  '',
+  '[^1]: 脚注第一段。',
+  '',
+  '    多段脚注的第二段（缩进 4 空格续写）。',
+].join('\n')
+const multiFootnoteNodes = await markdownToNodes(multiFootnoteMd)
+assert.equal(multiFootnoteNodes.length, 2, '脚注续段应挂在脚注第一段节点下，不额外产生顶层代码块节点')
+assert.ok(multiFootnoteNodes.every((node) => node.kind !== 'code'), '多段脚注的续段不应解析为代码块')
+const multiFootnoteDef = multiFootnoteNodes[1]
+assert.equal(
+  multiFootnoteDef?.kind === 'paragraph' ? multiFootnoteDef.source : '',
+  '[^1]: 脚注第一段。',
+  '多段脚注第一段源码应保留脚注前缀',
+)
+const multiFootnoteSecond =
+  multiFootnoteDef?.kind === 'paragraph' ? multiFootnoteDef.children?.[0] : undefined
+assert.equal(
+  multiFootnoteSecond?.kind === 'paragraph' ? multiFootnoteSecond.source : '',
+  '    多段脚注的第二段（缩进 4 空格续写）。',
+  '多段脚注续段源码应保留空行后的 4 空格缩进',
+)
+assert.ok(
+  multiFootnoteSecond?.kind === 'paragraph' && multiFootnoteSecond.html === '多段脚注的第二段（缩进 4 空格续写）。',
+  '多段脚注续段正文应去掉 4 空格缩进后渲染',
+)
+const multiFootnoteCase = await checkRoundTrip('多段脚注定义保留', multiFootnoteMd)
+assert.ok(!multiFootnoteCase.xml.includes('content="code'), '多段脚注不应写入代码块类型 Meta')
+assert.ok(multiFootnoteCase.xml.includes('多段脚注的第二段'), '多段脚注续段不应丢失')
+const multiFootnotePreview = nodesToPreviewHtml(multiFootnoteNodes)
+assert.ok(
+  multiFootnotePreview.includes('footnote-children') && multiFootnotePreview.includes('多段脚注的第二段'),
+  '多段脚注续段在预览中应缩进显示',
+)
+const footnoteThenParaMd = ['[^1]: 脚注第一段。', '', '    脚注第二段。', '', '脚注之后的普通段落。'].join('\n')
+const footnoteThenParaNodes = await markdownToNodes(footnoteThenParaMd)
+assert.equal(footnoteThenParaNodes.length, 2, '脚注后的非缩进段落应结束脚注定义并成为独立顶层段落')
+assert.equal(
+  footnoteThenParaNodes[1]?.kind === 'paragraph' ? footnoteThenParaNodes[1].source : '',
+  '脚注之后的普通段落。',
+)
+await checkRoundTrip('多段脚注后的普通段落', footnoteThenParaMd)
+// 脚注内联格式与续段列表：第一段保持行内格式，续段列表渲染为真正的列表并缩进在脚注下
+const richFootnoteMd = [
+  '[^fmt]: 脚注里可以有 **加粗**、*斜体*、`行内代码`、[链接](https://example.com) 与列表：',
+  '',
+  '    - 脚注里的列表项',
+  '    - 第二项',
+].join('\n')
+const richFootnoteNodes = await markdownToNodes(richFootnoteMd)
+assert.equal(richFootnoteNodes.length, 1, '脚注续段列表应挂在脚注第一段节点下')
+assert.equal(richFootnoteNodes[0]?.kind, 'paragraph', '脚注第一段应为 paragraph')
+const richFootnoteList =
+  richFootnoteNodes[0]?.kind === 'paragraph' ? richFootnoteNodes[0].children?.[0] : undefined
+assert.equal(richFootnoteList?.kind, 'list', '脚注续段列表应为 list 节点')
+if (richFootnoteNodes[0]?.kind === 'paragraph') {
+  assert.ok(richFootnoteNodes[0].html.includes('font-weight:bold'), '脚注第一段应保留加粗')
+  assert.ok(richFootnoteNodes[0].html.includes('font-style:italic'), '脚注第一段应保留斜体')
+  assert.ok(richFootnoteNodes[0].html.includes('行内代码'), '脚注第一段应保留行内代码')
+  assert.ok(richFootnoteNodes[0].html.includes('<a href="https://example.com">链接</a>'), '脚注第一段应保留链接')
+}
+if (richFootnoteList?.kind === 'list') {
+  assert.deepEqual(
+    richFootnoteList.items.map((item) => item.source),
+    ['脚注里的列表项', '第二项'],
+    '脚注续段列表项内容应正确解析',
+  )
+  assert.equal(
+    richFootnoteList.htmlSource,
+    '    - 脚注里的列表项\n    - 第二项',
+    '脚注续段列表原文应保留 4 空格缩进',
+  )
+}
+const richFootnoteCase = await checkRoundTrip('脚注内联格式与续段列表', richFootnoteMd)
+assert.ok(richFootnoteCase.xml.includes('• 脚注里的列表项'), '脚注续段列表应带缩进项目符号')
+assert.ok(
+  !richFootnoteCase.xml.includes('<one:List>'),
+  '脚注续段列表不应使用会悬挂到左缘的原生列表项',
+)
+assert.ok(
+  !richFootnoteCase.xml.includes('name="omk-type" content="list"'),
+  '脚注续段列表不应生成额外的列表容器 OE（会在 OneNote 里多出空行）',
+)
+const richFootnotePreview = nodesToPreviewHtml(richFootnoteNodes)
+assert.ok(richFootnotePreview.includes('<ul>') && richFootnotePreview.includes('<li>'), '脚注续段列表预览应为列表')
+assert.ok(richFootnotePreview.includes('font-weight:bold'), '脚注第一段预览应保留格式')
+assert.ok(richFootnotePreview.includes('footnote-children'), '脚注续段预览应缩进显示')
 // 列表项内缩进的脚注定义同样不能被当成链接引用定义吞掉
 const indentedFootnoteMd = [
   '- 无序列表项',
