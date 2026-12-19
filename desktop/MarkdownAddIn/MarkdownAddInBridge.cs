@@ -643,6 +643,8 @@ public sealed class MarkdownAddInBridge
     /// <summary>
     /// 纯 XML 转换：如果选区 XML 中的光标位于渲染块行末（空 T + selected="all"），
     /// 就在该块后插入一个使用页面默认正文格式（p 快速样式、无内联样式）的空段落并放置光标。
+    /// 与 OneNote 原生 Enter 的拆分行为一致：目标块带 OEChildren（例如紧跟标题的列表）时，
+    /// 子块转交给新插入的空段落，使新行紧跟当前行而不是落到整棵子树之后。
     /// </summary>
     internal static bool TryInsertDefaultLineAtCaret(string pageXml, string selectionXml, out string updatedXml)
     {
@@ -714,6 +716,14 @@ public sealed class MarkdownAddInBridge
             new XElement(ns + "T",
                 new XAttribute("selected", "all"),
                 new XCData(string.Empty)));
+        // 与 OneNote 原生 Enter 一致：带子块的渲染块被拆分时，原 OEChildren 归入新行，
+        // 新行紧跟 target 同级插入，原来的子块视觉上仍顺延在新行下方。
+        var children = target.Element(ns + "OEChildren");
+        if (children != null && children.Elements(ns + "OE").Any())
+        {
+            children.Remove();
+            newOe.Add(children);
+        }
         target.AddAfterSelf(newOe);
         updatedXml = pageDoc.ToString(SaveOptions.DisableFormatting);
         return true;
