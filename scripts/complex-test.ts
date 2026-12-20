@@ -850,7 +850,7 @@ const tocDoc = parse(tocCase.xml)
   assert.equal(table!.getAttribute('bordersVisible'), 'false')
   const column = table!.getElementsByTagNameNS(ns, 'Column')[0]!
   assert.equal(column.getAttribute('width'), '529.0')
-  assert.equal(column.getAttribute('isLocked'), 'true')
+  assert.equal(column.getAttribute('isLocked'), null, '目录列宽不应锁定，以便移动端适配屏幕宽度')
   const layout = table!.getElementsByTagNameNS(ns, 'ChildOELayout')[0]!
   assert.equal(layout.getAttribute('spaceAfter'), '13.0')
   assert.equal(layout.getAttribute('listSpacing'), '5.0')
@@ -923,7 +923,7 @@ assert.equal(hrNodes[1]?.kind, 'hr', '--- 应解析为水平分隔线节点')
 const hrCase = await checkRoundTrip('水平分隔线', hrMd)
 assert.ok(hrCase.xml.includes('<one:Meta name="omk-type" content="hr"/>'), '分隔线应带 omk-type=hr')
 assert.ok(hrCase.xml.includes('alignment="center" spaceBefore="22.0" spaceAfter="22.0"'), '分隔线应居中并保留段前段后 22pt')
-assert.ok(hrCase.xml.includes('<one:Size width="534.0" height="0.800000011920929" isSetByUser="true"/>'), '分隔线图片尺寸应与 OneMark 一致')
+assert.ok(hrCase.xml.includes('<one:Size width="534.0" height="0.800000011920929"/>'), '分隔线图片应使用指定尺寸且不设 isSetByUser，避免手机端偏移')
 assert.ok(hrCase.xml.includes('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1Pe'), '分隔线应使用内嵌 PNG')
 assert.ok(nodesToPreviewHtml(hrNodes).includes('<hr/>'), '预览应显示分隔线')
 

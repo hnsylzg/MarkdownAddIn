@@ -561,7 +561,7 @@ function tocXml(
   return (
     `<one:OE${own} alignment="left">${meta('omk-source', source)}${meta('omk-type', 'toc')}` +
     `<one:Table${table} bordersVisible="false" hasHeaderRow="false">` +
-    `<one:Columns><one:Column index="0"${xmlAttr('width', width)} isLocked="true"/></one:Columns>` +
+    `<one:Columns><one:Column index="0"${xmlAttr('width', width)}/></one:Columns>` +
     `<one:Row${row}${rowType}><one:Cell${cell}><one:OEChildren><one:ChildOELayout${tocLayout}/>${entries}</one:OEChildren></one:Cell></one:Row>` +
     `</one:Table></one:OE>`
   )
@@ -628,7 +628,7 @@ function nodeXml(
         `<one:OE${own} alignment="center"${spacing}>` +
         meta('omk-type', 'hr') +
         meta('omk-source', node.source) +
-        `<one:Image${image}><one:Size width="${escapeXmlAttribute(hrWidth)}" height="${escapeXmlAttribute(theme.layout.hr.height)}" isSetByUser="true"/><one:Data>${HR_LINE_PNG}</one:Data></one:Image>` +
+        `<one:Image${image}><one:Size width="${escapeXmlAttribute(hrWidth)}" height="${escapeXmlAttribute(theme.layout.hr.height)}"/><one:Data>${HR_LINE_PNG}</one:Data></one:Image>` +
         '</one:OE>'
       )
     }
