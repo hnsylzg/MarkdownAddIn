@@ -984,7 +984,7 @@ assert.ok(htmlImgCase.xml.includes('<one:Meta name="markdownaddin-image-width" c
 assert.ok(htmlImgCase.xml.includes('<one:Meta name="markdownaddin-image-height" content="200"/>'), '缺少 HTML img 高度 Meta')
 assert.ok(htmlImgCase.xml.includes('alignment="right"'), 'HTML img align 应写入 OE alignment')
 assert.ok(
-  htmlImgCase.xml.includes('<one:Size width="300" height="150" isSetByUser="true"/>'),
+  htmlImgCase.xml.includes('<one:Size width="300" height="150"/>'),
   'HTML img 占位尺寸应按 px→pt(0.75) 换算',
 )
 const htmlImgPreview = nodesToPreviewHtml(htmlImgNodes)

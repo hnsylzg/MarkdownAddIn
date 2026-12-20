@@ -321,8 +321,7 @@ public sealed class MarkdownAddInBridge
                 imageNode.RemoveNodes();
                 imageNode.Add(new XElement(ns + "Size",
                     new XAttribute("width", width.ToString("0.###", CultureInfo.InvariantCulture)),
-                    new XAttribute("height", height.ToString("0.###", CultureInfo.InvariantCulture)),
-                    new XAttribute("isSetByUser", "true")));
+                    new XAttribute("height", height.ToString("0.###", CultureInfo.InvariantCulture))));
                 imageNode.Add(new XElement(ns + "Data", base64));
                 foreach (var meta in entry.Elements(ns + "Meta").ToList())
                 {

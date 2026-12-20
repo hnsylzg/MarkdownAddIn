@@ -797,7 +797,7 @@ function nodeXml(
         (node.width ? meta('markdownaddin-image-width', String(node.width)) : '') +
         (node.height ? meta('markdownaddin-image-height', String(node.height)) : '') +
         `<one:Image${imageAttrs} format="${image.format}">` +
-        `<one:Size width="${imageWidth}" height="${imageHeight}" isSetByUser="true"/>` +
+        `<one:Size width="${imageWidth}" height="${imageHeight}"/>` +
         `<one:Data>${image.data}</one:Data>` +
         '</one:Image>' +
         oeChildrenXml(extraChildren) +
