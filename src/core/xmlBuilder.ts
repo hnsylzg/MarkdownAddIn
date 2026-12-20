@@ -294,7 +294,7 @@ function imageXml(image: MermaidImage | null, ids: ObjectIds, source: string): s
   const height = image?.height || 1
   return (
     `<one:Image${attrs} format="${format}">` +
-    `<one:Size width="${width}" height="${height}" isSetByUser="true"/>` +
+    `<one:Size width="${width}" height="${height}"/>` +
     `<one:Data>${data}</one:Data>` +
     '</one:Image>'
   )
